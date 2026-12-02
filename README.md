@@ -1,0 +1,186 @@
+# ai-agents-team: đội AI cho mọi coding agent
+
+Một **manager** nhận task từ bạn, hỏi bạn khi chưa rõ, rồi giao việc cho 6 worker. Mỗi worker bị khóa đúng vai.
+Chạy được trên **Claude Code, Gemini CLI, Codex (GPT)**, và agent bất kỳ chạy được lệnh shell (Antigravity, Cursor, …).
+
+| Vai | Làm | Không bao giờ |
+|---|---|---|
+| **manager** (`/team:lead`, luồng chính) | hỏi bạn, chia việc, giữ trạng thái, báo cáo | đọc/sửa code, chạy build/test |
+| architect | đọc code, viết PLAN (subtask, file, tiêu chí nghiệm thu) | sửa code |
+| dev | code đúng subtask, diff nhỏ nhất | git write, sửa ngoài phạm vi, thêm lib chưa duyệt |
+| qa | chạy test/build, viết test, báo PASS/FAIL/CHƯA CHẠY | sửa code sản phẩm |
+| designer | spec UI + mockup HTML để bạn duyệt, soát UI | sửa code sản phẩm |
+| reviewer | soát diff, chẩn đoán lỗi, chỉ ra OWNER + FIX | sửa |
+| security | soát secrets, auth, injection, dependency | sửa |
+
+Kèm theo:
+- **Lint rules** chặn bằng máy (hook `guard.mjs`, G1–G10).
+- **Luật phán đoán** rút từ lỗi cũ (`knowledge/RULES.md`, 51 luật).
+- **Sổ quyết định** (`knowledge/DECISIONS.md` + `.team/DECISIONS.md` mỗi dự án), để không hỏi lại điều đã chốt.
+
+Phần lõi (`team.mjs`, playbook, CONTRACT, 6 vai, `knowledge/`) giống nhau trên mọi agent. Khác biệt giữa các agent
+nằm gọn trong `plugins/team/scripts/lib/hosts.mjs`.
+
+## Chạy trên agent nào
+
+| Agent | Gọi manager | Worker chạy bằng | Guard chặn bằng máy |
+|---|---|---|---|
+| Claude Code | `/team:lead …` (plugin) | subagent `team:*` | đủ G1–G10 |
+| Gemini CLI | `/team:lead …` (extension) | `gemini -p` headless, qua `team.mjs worker` | G1–G9 qua hook của extension; G10 do `team.mjs worker` kiểm |
+| Codex (GPT) | `/prompts:team-lead …` | `codex exec`, qua `team.mjs worker` | không có hook; G10 do `team.mjs worker` kiểm; worker chạy trong sandbox của Codex (vai chỉ-đọc: `read-only`) |
+| Agent khác | skill `team-lead` hoặc đoạn AGENTS.md | CLI nào ở trên mà máy có cài | không |
+
+Worker chạy bằng CLI mang vai trong biến môi trường `TEAM_ROLE`, nên hook guard của host đó vẫn khóa đúng làn.
+`team.mjs worker` **từ chối chạy** khi host chưa cài guard (Claude/Gemini), trừ khi bạn đồng ý `--unguarded`.
+
+## Cài đặt (mỗi máy, một lần)
+Cần Node ≥ 20. Bước chung:
+```bash
+git clone <repo> "$REPO"            # hoặc git pull nếu đã có
+node "$REPO/plugins/team/scripts/team.mjs" setup --home "$REPO/knowledge"
+```
+`$REPO` là thư mục repo trên máy bạn. Sau đó cài cho agent bạn dùng (cài nhiều agent cùng lúc cũng được):
+
+**Claude Code**
+```bash
+claude plugin marketplace add "$REPO"
+claude plugin install team@ai-agents-team
+```
+Mở session mới hoặc reload cửa sổ VS Code (agent/plugin mới chỉ load khi reload). Nếu thiếu lệnh `claude`, dùng binary
+trong extension VS Code: `~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude`.
+
+**Gemini CLI**
+```bash
+node "$REPO/plugins/team/scripts/team.mjs" install gemini      # tạo extension ở ~/.ai-agents-team/hosts/gemini
+gemini extensions link ~/.ai-agents-team/hosts/gemini
+```
+Khởi động lại `gemini`, kiểm `/extensions` có `ai-agents-team` và `/hooks` có `team-guard`. Không thấy `team-guard` nghĩa là
+guard chưa chạy: đội vẫn làm việc nhưng chỉ dựa vào luật.
+
+**Codex**
+```bash
+node "$REPO/plugins/team/scripts/team.mjs" install codex       # ghi ~/.codex/prompts/team-lead.md
+```
+Lệnh in thêm một đoạn để dán vào `AGENTS.md` nếu muốn Codex nhận ra "team lead: …" trong chat thường.
+
+**Agent khác** (đọc được Agent Skills hoặc AGENTS.md/GEMINI.md):
+```bash
+node "$REPO/plugins/team/scripts/team.mjs" install skill --out <thư mục skills của agent>   # skill "team-lead"
+node "$REPO/plugins/team/scripts/team.mjs" install agents-md                               # in đoạn để dán vào AGENTS.md
+```
+Agent này cần ít nhất một CLI worker (claude, gemini hoặc codex) trên máy; đặt nó trong `workers.default` (xem dưới).
+
+Cập nhật sau khi sửa repo (hoặc `git pull` trên máy khác):
+```bash
+claude plugin marketplace update ai-agents-team && claude plugin update team@ai-agents-team   # Claude Code
+node "$REPO/plugins/team/scripts/team.mjs" install gemini                             # Gemini: ghi lại extension
+```
+`knowledge/` được đọc trực tiếp từ repo (qua `setup --home`), nên luật và quyết định mới có hiệu lực ngay trên mọi agent.
+
+## Dùng
+```
+/team:lead thêm nút đăng xuất vào header        # task mới (Codex: /prompts:team-lead …)
+/team:lead status                               # trạng thái run đang chạy
+/team:lead resume                               # tiếp tục run dở
+/team:lead end                                  # đóng run
+```
+Luồng chạy:
+1. **Lần đầu trong repo:** manager tạo `.team/`, architect đề xuất config (lệnh test/build, thư mục generated/synced cần bảo vệ), bạn xác nhận.
+2. **Làm rõ:** manager tra sổ quyết định trước, chỉ hỏi bạn điều chưa có (tối đa 4 câu/lần).
+3. **Plan:** architect lên plan (song song với designer nếu có UI).
+4. **Bạn duyệt 1 lần** ("chạy đi"), sau đó đội chạy đến cuối: dev → qa → reviewer ∥ security (∥ designer soát UI).
+5. **Dừng giữa chừng** chỉ khi gặp việc bắt buộc hỏi: push, deploy, xoá dữ liệu, cài lib, secret, đổi schema, 2 hướng ngang nhau.
+6. **Báo cáo tiếng Việt:** file đã đổi (chưa commit), test pass/fail/chưa chạy, "Manager tự quyết", "Bạn đã chốt", commit message gợi ý.
+
+**Không commit/push trừ khi bạn bảo.** Nói "dừng" thì manager dừng ngay (Claude: TaskStop; CLI worker: `team.mjs kill --all`).
+
+### Đội trộn nhiều model
+Giao một vai cho agent khác trong `.team/config.json`, ví dụ manager chạy trên Claude còn review do GPT và Gemini làm
+(một "con mắt" độc lập thật sự):
+```json
+{ "workers": { "reviewer": "codex", "security": "gemini" } }
+```
+Khóa là tên vai hoặc `default`; giá trị là `claude | gemini | codex`. Vai không có trong `workers` chạy trên agent của manager.
+Các lệnh manager dùng khi worker chạy bằng CLI:
+```bash
+team.mjs worker <vai> --key dev:S1 --brief-file RUN/briefs/dev-S1.md --bg   # chạy nền
+team.mjs wait dev:S1 reviewer                                              # chờ (tối đa 8 phút/lần) và in §R
+team.mjs workers                                                           # danh sách + trạng thái
+team.mjs kill <key> | --all                                                # dừng
+```
+Mỗi worker để lại `RUN/workers/<key>.{brief.md,log,reply.md}`.
+
+## Lint rules chạy bằng máy (`plugins/team/scripts/guard.mjs`)
+Chỉ có tác dụng trong session manager và với các worker, **riêng G1 áp cho mọi session**. Chạy trên Claude Code và
+Gemini CLI; Codex không có hook nên các mục dưới chỉ là luật (cộng sandbox của Codex).
+
+| Mã | Chặn |
+|---|---|
+| G1 | commit có `Co-Authored-By` / "Generated with Claude/Gemini/Codex…" (mọi session) |
+| G2 | worker ghi git; mọi vai: `push --force`, `--no-verify`, `reset --hard`, `clean -f`, `add -A/.`, `commit -a`, `stash`, `checkout .` |
+| G3 | đọc `.env*` (trừ `.env.example`), keystore, `.p12/.pem/.p8`, credentials |
+| G4 | sửa tay `protected_paths` của dự án; thông báo chặn chỉ ra cách sửa đúng (`fix_via`) |
+| G5 | ghi ngoài làn của vai; manager đọc/sửa code hoặc chạy build |
+| G6 | `sudo`, `curl … \| sh`, cài global, `ln -s node_modules`, `adb monkey`, `rm -rf` thư mục không phải build/tmp |
+| G7 | push, deploy, publish, `gh pr/workflow/secret`, `adb uninstall`…: cần token duyệt 1 lần |
+| G8 | thêm dependency (`npm i <pkg>`, `pip install`, `flutter pub add`…): cần token |
+| G9 | cảnh báo khi lockfile đổi mà không có duyệt |
+| G10 | manager giao việc thiếu `TASK/RUN/TEAM/INPUTS/LIMITS/ACCEPT`, brief > 40 dòng, giao cho agent ngoài đội, giao dev khi plan chưa duyệt (cả `team.mjs worker` cũng kiểm) |
+
+Token duyệt chỉ do manager ghi **sau khi bạn đồng ý**, kèm nguyên văn lời bạn:
+`team.mjs approve push|outward|deps|tools|delete --match "<lệnh>" --quote "<lời bạn>"`. Token dùng 1 lần, hết hạn sau 4 giờ.
+
+## Luật & quyết định
+- `knowledge/RULES.md`: luật chung `R-<NHÓM>-n`. Mỗi luật có Why (sự cố + lời gốc) và Source.
+- `knowledge/DECISIONS.md`: quyết định chung `DEC-G-nnn`.
+- `<repo>/.team/DECISIONS.md`, `.team/RULES.md`: riêng từng dự án (`DEC-P-nnn`). Nên commit 2 file này.
+- Chỉ ghi qua CLI. CLI từ chối nguồn mơ hồ và secret:
+  ```bash
+  team.mjs decide --scope project --topic ux --decision "…" --why "…" --how "…" --source '"lời bạn"' --by user
+  team.mjs lesson add --scope global --group SCOPE --roles dev --rule "…" --why "…" --source '"lời bạn" (ngày)'
+  team.mjs decisions --grep logout      # tra trước khi hỏi
+  team.mjs lint                         # kiểm format, id trùng, secret
+  ```
+- Khi bạn sửa lưng đội ("sai rồi", "đừng…"), manager đề xuất ghi 1 luật hoặc quyết định mới. Dự án nào, agent nào cũng học được.
+
+## Cấu hình dự án: `.team/config.json`
+```json
+{
+  "approval": "plan",                 // plan (mặc định) | auto (dự án demo) | phase
+  "commands": { "test": "npm test", "build": "npm run build", "lint": "npm run lint" },
+  "protected_paths": [{ "glob": "src/**", "why": "synced from web repo", "fix_via": "scripts/apply-*.mjs codemod" }],
+  "lanes": { "qa": ["**/*.test.*", "tests/**"], "designer": [] },
+  "outward_commands": ["^make deploy"],
+  "secret_globs": [],
+  "workers": { "reviewer": "codex" }   // tuỳ chọn: vai → agent CLI chạy vai đó
+}
+```
+`.team/runs/` và `.team/state/` được thêm vào `.git/info/exclude` (chỉ local, không sửa `.gitignore`).
+State theo máy (session manager, token, đường dẫn knowledge) nằm ở `~/.ai-agents-team/`.
+
+## Phát triển
+```bash
+npm test                 # 43 test: guard G1–G10, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
+npm run lint             # team.mjs lint (ledgers, agents, hooks)
+claude plugin validate plugins/team
+```
+Cấu trúc thư mục:
+- `plugins/team/skills/lead/SKILL.md`: playbook của manager (mọi agent; trên agent khác in ra bằng `team.mjs playbook`).
+- `CONTRACT.md`: luật chung của worker.
+- `agents/*.md`: 6 vai (định dạng subagent Claude; agent khác dùng phần thân làm prompt worker).
+- `hooks/hooks.json`: hook cho Claude Code. Hook Gemini do `team.mjs install gemini` sinh ra.
+- `scripts/team.mjs`: state, ledger, token, worker qua CLI, install, lint.
+- `scripts/guard.mjs`: hook guard (`--host claude|gemini`).
+- `scripts/lib/hosts.mjs`: mọi khác biệt giữa các agent (lệnh headless, định dạng hook, file cài đặt).
+
+## Giới hạn đã biết
+- Adapter Gemini CLI và Codex viết theo tài liệu của hai CLI này và mới được kiểm bằng CLI giả lập trong test, chưa chạy
+  trên máy có cài thật. Nếu flag hoặc định dạng hook của bản bạn dùng khác, sửa ở `lib/hosts.mjs`.
+- Codex không có hook: G2–G10 không chặn được bằng máy. `workspace-write` cho phép ghi cả repo nên làn của qa/designer
+  chỉ còn là luật.
+- Guard đọc lệnh shell theo kiểu best-effort, nên lệnh cố tình lách (ví dụ script Python ghi file) có thể lọt. Lớp chính
+  vẫn là allowlist `tools:` của từng vai cộng với CONTRACT.
+- Manager bị khóa theo **session**: session được đánh dấu khi bạn gõ `/team:lead` hoặc manager chạy
+  `team.mjs start|resume`, và được mở khóa bằng `team.mjs end`. Muốn làm việc bình thường trong cùng session thì
+  `/team:lead end`.
+- Worker chạy bằng CLI không tiếp tục được hội thoại cũ: trả lời câu hỏi của nó = chạy lại cùng brief kèm dòng `ANSWERS:`.

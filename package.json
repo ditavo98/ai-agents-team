@@ -1,0 +1,12 @@
+{
+  "name": "ai-agents-team",
+  "private": true,
+  "version": "0.2.0",
+  "description": "AI team for coding agents (Claude Code, Gemini CLI, Codex, others): /team:lead manager + role-locked workers, guard hooks, shared rules and decisions",
+  "type": "module",
+  "scripts": {
+    "test": "node --test plugins/team/scripts/test/guard.test.mjs plugins/team/scripts/test/team.test.mjs plugins/team/scripts/test/hosts.test.mjs",
+    "lint": "TEAM_KNOWLEDGE=$PWD/knowledge node plugins/team/scripts/team.mjs lint"
+  },
+  "engines": { "node": ">=20" }
+}

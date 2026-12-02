@@ -1,0 +1,13 @@
+{
+  "name": "ai-agents-team",
+  "owner": { "name": "ai-agents-team" },
+  "metadata": { "description": "AI team for coding agents (Claude Code, Gemini CLI, Codex): a manager that asks the user and role-locked workers, with shared rules and decisions" },
+  "plugins": [
+    {
+      "name": "team",
+      "source": "./plugins/team",
+      "description": "/team:lead manager + architect, dev, qa, designer, reviewer, security workers; guard hooks (lint rules G1-G10); shared RULES and DECISIONS",
+      "version": "0.2.0"
+    }
+  ]
+}

@@ -132,6 +132,19 @@ khối §R), nên manager không tốn thêm lượt nào để ghi sổ; `team.
 của câu trả lời gần nhất. Worker chạy bằng `claude -p` chỉ được nạp tool của vai (`--tools`), không nạp MCP server
 hay skill của máy (`--strict-mcp-config --disable-slash-commands`); hook guard vẫn chạy.
 
+### Đo và giảm token
+```bash
+node team.mjs usage            # token từng worker của run hiện tại (đọc transcript Claude Code), kèm gợi ý
+node team.mjs usage --short    # 1 dòng, manager đưa vào báo cáo cuối run
+```
+Run thật đầu tiên (talkx, cỡ M, 6 subtask) cho thấy: worker chiếm khoảng 90% chi phí, và gần như mỗi lượt chỉ gọi 1
+tool trong khi mỗi lượt lại gửi lại toàn bộ context. Vì vậy:
+- CONTRACT §11 (R-TEAM-3): gộp các lần đọc vào một lượt; file ≤ ~300 dòng thì đọc một lần cả file; không đọc lại.
+- `team.mjs plan S2`: worker chỉ đọc phần chung và subtask của mình; manager đọc `plan --summary`, không đọc cả
+  PLAN.md.
+- Worker đã đọc code (architect sau investigate, dev khi sửa lỗi, checker khi kiểm lại) được giao tiếp việc bằng
+  SendMessage, không mở worker mới phải đọc lại từ đầu. Hook ghi số vòng (`round 2`).
+
 **Model:** qa và security chạy Sonnet (`model: sonnet` trong file agent); designer khi soát UI được giao với
 `model: "sonnet"`; architect, dev, reviewer dùng model của manager.
 
@@ -189,7 +202,7 @@ State theo máy (session manager, token, đường dẫn knowledge) nằm ở `~
 
 ## Phát triển
 ```bash
-npm test                 # 49 test: guard G1–G10, hook ghi trạng thái worker, đồng bộ knowledge, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
+npm test                 # 51 test: guard G1–G10, hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
 npm run lint             # team.mjs lint (ledgers, agents, hooks)
 claude plugin validate plugins/team
 ```

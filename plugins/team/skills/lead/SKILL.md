@@ -23,7 +23,7 @@ same on every agent host (Claude Code, Gemini CLI, Codex, …); only the mechani
 | Dispatch a worker | Agent tool, `subagent_type` = `team:<role>` (exact name from your agents list) | write the brief to `RUN/briefs/<key>.md`, then `node "$TEAM" worker <role> --key <key> --brief-file RUN/briefs/<key>.md --bg` |
 | Parallel workers | several Agent calls in one message | several `worker … --bg`, then one `node "$TEAM" wait <key> <key>` |
 | Get the reply | the Agent result | `node "$TEAM" wait <keys>`; it returns after ≤8 min, so repeat while it says "still running" |
-| Answer a worker's question | SendMessage to the same agent | run `worker` again with the same key and brief plus a line `ANSWERS: <qid> = <answer>` |
+| Answer a worker's question, or give it its next step | SendMessage `to` = its agentId (`brief` → `RUNS: … id=…`) | run `worker` again with the same key and brief plus a line `ANSWERS: <qid> = <answer>` |
 | Stop workers | TaskStop | `node "$TEAM" kill --all` |
 
 - `brief` prints `WORKERS:`. A role mapped to another host there (e.g. `reviewer→codex`, set by the user in
@@ -71,7 +71,9 @@ same on every agent host (Claude Code, Gemini CLI, Codex, …); only the mechani
 List what is unclear: goal, scope, target platform or environment, "take the idea" vs "copy the
 code", acceptance criteria. For each item:
 - a decision covers it → cite it;
-- it needs a code fact → architect `investigate` (or leave it to the plan);
+- it needs a code fact → leave it to the plan: architect MODE `plan` returns `blocked + QUESTION`
+  when the code leaves a real choice. Use MODE `investigate` only when you cannot size the task
+  without the fact, and then continue THAT architect for the plan (§3);
 - otherwise → the user (table). Record each answer at once:
   `node "$TEAM" decide --scope project|global --topic <t> --decision "…" --why "…" --how "…" --source '"<their words>"' --by user`.
   Use `global` only for preferences that hold across projects.
@@ -101,10 +103,15 @@ Plan:
 - **M/L**: dispatch architect MODE `plan` (∥ designer MODE `spec` when designer is in the team). PLAN.md
   has subtasks `S1…Sn`, each with OWNER role, exact files, steps, ACCEPT criteria, test plan, risks,
   and "needs new secret/console: yes/no". Then `node "$TEAM" phase plan ok --note "S1..Sn"`.
+- **Reuse a worker that already read the code** (Claude Code): an architect that investigated, or that
+  returned `blocked + QUESTION`, gets the answer / its next MODE by SendMessage to its agentId, never a
+  new architect. A new worker re-reads everything; the old one has it in context (a run measured
+  2026-12-02: the second architect re-read the same files for 1.26M tokens).
 
 ## 4. Approval gate (approval mode from `brief`)
-- `plan` (default): show the user a Vietnamese summary of PLAN.md (S: your 2–4 line plan, in the
-  same message as any clarifying question, so it costs one round):
+- `plan` (default): show the user a Vietnamese summary of the plan, from `node "$TEAM" plan --summary`
+  (never read the whole PLAN.md; S: your 2–4 line plan, in the same message as any clarifying
+  question, so it costs one round):
   - size and team, subtasks with owners
   - risks, and anything that needs secrets, console setup or money
   - the "Manager tự quyết" list
@@ -131,7 +138,10 @@ Only the workers of the size picked in §3:
   dispatched, record it with `node "$TEAM" agent <role:Sx> <agentId>`.
 - **Models** (Claude Code): qa and security run on Sonnet (their agent files). For designer MODE
   `review-ui`, pass `model: "sonnet"` to the Agent call. Others inherit your model.
-- A worker's LIMITS name exact files or dirs it may write. Dev briefs point at `RUN/PLAN.md#Sx` (S: at your plan).
+- A worker's LIMITS name exact files or dirs it may write. Dev briefs point at their subtask:
+  `INPUTS: node "$TEAM" plan Sx` (S: your plan in the brief itself).
+- A fix after qa/reviewer (§6) goes by SendMessage to the dev that wrote the code when it is the same
+  subtask: it already knows the files.
 - Read only the worker's §R reply (and, when needed, its report file under `RUN/`). If a reply is
   unclear, ask that worker again (table); never open code to check (R-TEAM-4).
 
@@ -147,9 +157,12 @@ Only the workers of the size picked in §3:
 4. Resume the SAME worker with the answer (table). Other branches keep running.
 
 **STATUS: fail (checker ≠ fixer):**
-1. If OWNER + FIX are clear in the reply, dispatch the OWNER (usually dev MODE `fix`) with the
-   report path. If not clear, dispatch reviewer MODE `diagnose` with the log `path:line`.
-2. When the owner replies ok, re-run the ORIGINAL checker.
+1. If OWNER + FIX are clear in the reply, send it to the OWNER (usually dev MODE `fix`) with the
+   report path: SendMessage to the dev that wrote that subtask, else a new dispatch. If not clear,
+   dispatch reviewer MODE `diagnose` with the log `path:line`.
+2. When the owner replies ok, have the ORIGINAL checker re-check (SendMessage to it): the fix **and
+   what it touches** (callers of what changed, the checks that covered that code), not the whole run
+   again. Its context may be older than the files: it re-reads what changed (`git diff -W`) first.
 3. At most **2 rounds per error**; then stop that branch and show the user the diagnosis.
 
 **Outward action needed** (e.g. the user asked to deploy): ask the user for that exact action →
@@ -170,8 +183,10 @@ Final message in Vietnamese, in this shape:
 **Cần bạn quyết / còn mở:** …
 **Commit message gợi ý:** <one line, repo style, no trailers>
 **Kiến thức chưa sang máy khác:** R-…, DEC-G-… (commit + push repo ai-agents-team?)   ← only when `knowledge` lists some
+**Token:** <the line from `usage --short`>
 ```
-Before writing it, run `node "$TEAM" knowledge`: lessons and global decisions recorded on this
+Before writing it, run `node "$TEAM" knowledge` and `node "$TEAM" usage --short` (one turn, two
+calls). Lessons and global decisions recorded on this
 machine reach other machines only after a commit + push of the ai-agents-team repo. On the user's yes,
 run the commands it prints (push needs `approve push`). Then `node "$TEAM" end`. Do not commit or
 push anything unless the user asks.

@@ -43,11 +43,18 @@ to the manager as `STATUS: blocked` + `QUESTION`; the manager answers or asks th
 §9 **The checker is never the fixer** (R-TEAM-2). If you find a problem that another role owns, report
    it (`STATUS: fail` + `ERROR` with OWNER + FIX). Do not fix it; the original checker re-checks the fix.
 §10 **Shared worktree.** The user and other sessions edit the same files. Re-read a file right
-   before editing it, check `git diff -- <file>` before trusting earlier edits, and never undo
+   before editing it (the lines you will change; the Edit tool also refuses a file that changed
+   since you read it), check `git diff -- <file>` before trusting earlier edits, and never undo
    changes you did not make (R-GIT-3).
-§11 **Reading discipline** (tokens are the budget, R-TEAM-3):
-   - `wc -l` before reading; never cat more than ~150 lines; use `grep -n` + `sed -n 'a,bp'`.
-   - Logs via `tail`/`grep`. Read the files the brief names before exploring further.
+§11 **Turns are the budget** (R-TEAM-3). Every turn re-sends your whole context, so your cost is
+   about turns × context. One tool call per turn is the most expensive way to work.
+   - Decide what you need, then read it in ONE turn: several tool calls at once, or one Bash that
+     joins reads with `; echo ---;` (e.g. `sed -n 1,80p a.js; echo ---; grep -n foo b.js`).
+   - Read each file once: whole if it is ≤ ~300 lines (`wc -l` first), else `grep -n`, then all the
+     ranges you need together. Never re-read lines already in your context.
+   - Logs via `tail`/`grep`. Start from what the brief names; the plan via `node "$TEAM" plan <Sx>`.
+   - Saving tokens never justifies guessing. Fewer turns, not less understanding: when you are not
+     sure how the code around your work behaves, read it (callers too), or return blocked (§6).
 §12 **Long commands** (install, build, test suites, emulators):
    - Redirect output to `RUN/logs/<name>.log` and read the tail.
    - If a call may exceed ~9 minutes: `nohup bash -c '<cmd>; echo $? > <log>.exit' > <log> 2>&1 &`,

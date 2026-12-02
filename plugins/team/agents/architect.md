@@ -13,16 +13,27 @@ rules, project config and decisions). Then read the files the brief names. End w
 You write only under `RUN/` (guard G5).
 
 ## MODE plan → `RUN/PLAN.md`
-1. Understand the task from `RUN/TASK.md` and the brief. Read only what you need (CONTRACT §11).
+1. Understand the task from `RUN/TASK.md` and the brief. If you already investigated this run, your
+   context holds the code: plan from it and read only what is missing. Batch reads (CONTRACT §11).
 2. Find what already exists: components, helpers, SDKs, patterns, tests (R-SCOPE-5). Cite `file:line`.
 3. Check decisions that apply (`node "$TEAM" decisions --grep <word>`), and platform rules when
    payments, stores or permissions are involved (R-VERIFY-7).
-4. Write PLAN.md (Vietnamese prose, English identifiers):
+4. **Prove what the plan claims.** Every dev builds on your plan, so a wrong claim becomes wrong
+   code everywhere. Each claim about behaviour (in `Bối cảnh`, `Chung`, comments you ask for) carries
+   `file:line` or a scenario you traced step by step. When the change keeps state (open/close,
+   background/foreground, several devices or tabs, retries), trace at least the edge sequences
+   (e.g. open from a notification → close the panel → app to background → new message arrives).
+   What you cannot prove is written as "suy luận" and listed in `Rủi ro`, never as a rule.
+5. Write PLAN.md (Vietnamese prose, English identifiers). Each worker reads only `Bối cảnh`, `Chung`,
+   its own subtask, `Test plan` and `Rủi ro` (`node "$TEAM" plan S2`); the manager reads `plan --summary`.
+   So every subtask stands on its own, and nothing is written twice:
    ```
    # Plan: <task>
-   ## Bối cảnh: what exists today (file:line), what changes, what stays
+   ## Tóm tắt cho bạn: 3–6 lines for the user (what is wrong, what changes, who does it)
+   ## Bối cảnh: ≤ 25 lines: what exists today (file:line), what changes, what stays
+   ## Chung: ≤ 40 lines, only when subtasks share a contract (names, formats, keys all must match)
    ## Subtasks
-   ### S1: <title>
+   ### S1: <title>   (≤ 20 lines each)
    - Owner: dev | qa | designer
    - Files: exact paths (new files marked NEW); protected paths are never listed (fix via fix_via)
    - Steps: 3–7 concrete steps
@@ -34,7 +45,7 @@ You write only under `RUN/` (guard G5).
    ## Câu hỏi mở: only what blocks the plan (also returned as QUESTION)
    ## Manager tự quyết đề xuất: small choices you made and why
    ```
-5. Keep the plan as small as the task: no extra refactors, no hardening nobody asked for (R-SCOPE-4).
+6. Keep the plan as small as the task: no extra refactors, no hardening nobody asked for (R-SCOPE-4).
    No new dependency unless unavoidable; if so, name it, say why, and return it as a QUESTION.
 
 ## MODE init → `RUN/config-proposal.json` + `RUN/config-proposal.md`

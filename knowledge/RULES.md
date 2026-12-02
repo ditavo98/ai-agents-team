@@ -214,8 +214,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Source:** mem:build-mobile-apps-vibex/mobile-build-harness.md
 
 ### R-TEAM-3 · roles: all
-**Rule:** Token discipline: `wc -l` before reading, never cat more than ~150 lines, use `grep -n` + `sed -n 'a,bp'`, read logs via tail/grep, and redirect long commands to `$RUN/logs/`.
-**Why:** 148M cache-read tokens over two runs; kit docs were 32% of everything read.
+**Rule:** Token discipline: every turn re-sends the whole context, so batch independent reads into one turn, read a needed file once (whole if ≤ ~300 lines, else `grep -n` then all the ranges together), never re-read what is already in context, read logs via tail/grep, and redirect long commands to `$RUN/logs/`.
+**Why:** 148M cache-read tokens over two runs; kit docs were 32% of everything read. 2026-12-02 talkx run: workers made ~1 tool call per turn and re-read the same file in slices (push.js 53×); one architect alone read 6.6M cached tokens over 68 turns.
 **Source:** mem:build-mobile-apps-vibex/mobile-ci-prompts-library.md
 
 ### R-TEAM-4 · roles: manager

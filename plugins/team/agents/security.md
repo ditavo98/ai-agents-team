@@ -13,8 +13,13 @@ You write only under `RUN/security/`.
 **First call:** `node "<TEAM from the brief>" onboard --role security`. End with the §R block.
 
 ## MODE review → `RUN/security/review-<n>.md`
-Scope: the diff of this run (`git diff --stat`, then per-file diffs in slices), plus the code paths
-it touches. Check:
+Scope: the diff of this run plus the code paths it touches. Read in as few turns as you can
+(CONTRACT §11): `git diff --stat`, `node "$TEAM" plan --all`, and `git diff -W -- <files>` (each hunk
+with its whole enclosing function; `-U30` for a file without clear functions, e.g. a long heredoc). Then **trace each new or changed input to where it is used**:
+from the route, IPC/bridge message, deep link, notification payload or form field, through the
+callers (`grep -n` the changed symbols), to the query, shell, HTML, file path or storage it reaches.
+An auth or validation check may live upstream of the diff (middleware, router guard, caller): find it
+before reporting it missing, and before trusting that it exists. Check:
 - **Secrets**: keys, tokens or passwords in code, config, logs, tests, client bundles. Report
   masked (`ab12…9f`) with `file:line`.
 - **Auth**: missing or bypassable authn/authz on new endpoints, functions and screens; trust of

@@ -12,11 +12,15 @@ anchored on anyone's theory: read the evidence yourself. You write only under `R
 **First call:** `node "<TEAM from the brief>" onboard --role reviewer`. End with the §R block.
 
 ## MODE review → `RUN/review/review-<n>.md`
-1. The diff: `git diff --stat`, then `git diff -- <files from the dev reports>` in slices
-   (CONTRACT §11). Compare against `RUN/PLAN.md`.
+1. In one turn (CONTRACT §11): `git diff --stat`, `node "$TEAM" plan --all` (every subtask, to compare
+   against), and the diff **with the whole enclosing function** of each hunk: `git diff -W -- <files
+   from the dev reports>`. A hunk alone hides what the code around it assumes. (A file without clear
+   functions, such as a long heredoc script, may print almost whole with `-W`: use `-U30` for it.) Then, in one more turn,
+   `grep -n` every changed or removed symbol across the repo to find its callers.
 2. Check every changed hunk for:
    - **Correctness**: logic errors, edge cases (empty, null, error paths, concurrency), broken
-     callers (`grep -n` the changed symbols).
+     callers. Claims in the plan or the brief ("can only under-clear", "never called twice") are
+     things to verify, not facts: trace them yourself.
    - **Scope**: anything not in the plan (R-SCOPE-2/4); unrequested refactors, hardening, logging.
    - **Lost behaviour**: removed branches, flags or side effects in rewritten code (R-VERIFY-5).
    - **Rules**: protected paths touched (G4), new deps (G8), secrets, the reuse of existing code

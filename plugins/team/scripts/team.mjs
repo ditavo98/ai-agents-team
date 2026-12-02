@@ -16,6 +16,7 @@ import {
   WORKER_HOSTS, ALL_HOSTS, detectHost, workerCommand, guardStatus, onPath, contextOutput,
   geminiExtension, codexPrompt, pointerSkill, agentsMdSnippet, writeFiles,
 } from './lib/hosts.mjs';
+import { runUsage } from './lib/usage.mjs';
 
 // ---------------------------------------------------------------- args
 function parseArgs(argv) {
@@ -324,9 +325,10 @@ function cmdBrief({ opt }) {
   const cfg = loadConfig(ROOT);
   const mapped = Object.entries(cfg.workers || {}).filter(([, v]) => v).map(([k, v]) => `${k}→${v}`).join(' ');
   const metas = workerMetas(dir);
-  const runs = metas.map((m) => `${m.key}=${m.status}${m.result ? `(${m.result})` : ''}${m.agentId ? ` id=${m.agentId}` : ''}`).join(' · ');
+  const runs = metas.map((m) => `${m.key}=${m.status}${m.result && m.status !== 'running' ? `(${m.result})` : ''}`
+    + `${(m.rounds || 1) > 1 ? ` round ${m.rounds}` : ''}${m.agentId ? ` id=${m.agentId}` : ''}`).join(' · ');
   const manual = Object.entries(st.agents).filter(([k]) => !metas.some((m) => m.key === k)).map(([k, v]) => `${k}=${v}`).join(' ');
-  const last = metas.filter((m) => m.ended && m.next).sort((a, b) => a.ended.localeCompare(b.ended)).pop();
+  const last = metas.filter((m) => m.status !== 'running' && m.ended && m.next).sort((a, b) => a.ended.localeCompare(b.ended)).pop();
   const native = !st.host || st.host === 'claude' ? 'Claude subagents team:*' : `team.mjs worker via ${st.host}`;
   const lines = [
     `[team] active run ${id}`,
@@ -367,7 +369,7 @@ function cmdBriefTemplate({ pos }) {
     `ROLE: ${role}   MODE: <mode if the role has modes>`,
     `RUN: ${dir}`,
     `TEAM: ${TEAM_BIN}`,
-    `INPUTS: <paths/ids only: ${dir}/PLAN.md#S2, src/foo.ts:40-90, Q3 answer, DEC-P-004>`,
+    `INPUTS: <paths/ids only: node "${TEAM_BIN}" plan S2 (never the whole PLAN.md), src/foo.ts:40-90, Q3 answer, DEC-P-004>`,
     `CONTEXT: <facts the worker cannot find itself, ≤5 lines; never paste file contents>`,
     `DECISIONS: <DEC ids that apply, or none>`,
     `LIMITS: ${limits}; at most <N> attempts`,
@@ -375,6 +377,114 @@ function cmdBriefTemplate({ pos }) {
     `CONFIRMED_BY_USER: <none | action id the user approved>`,
     `Start with: node "${TEAM_BIN}" onboard --role ${role}  — then reply with the §R block.`,
   ].join('\n'));
+}
+
+// ---------------------------------------------------------------- plan: each reader gets only its part
+// PLAN.md is written once and read by many workers; each pays for it on every turn. A worker needs the
+// shared sections and its own subtask; the manager needs the summary, owners, risks and open points.
+const PLAN_MANAGER_ONLY = /^##\s+(Tóm tắt|Summary|Câu hỏi mở|Open questions|Manager tự quyết|Cần bạn quyết)/i;
+const PLAN_FOR_MANAGER = /^##\s+(Tóm tắt|Summary|Rủi ro|Risks|Câu hỏi mở|Open questions|Manager tự quyết|Cần bạn quyết)/i;
+function planBlocks(text) {
+  const blocks = [];
+  let cur = { level: 0, head: '', sub: null, lines: [] };
+  let fence = false;
+  for (const line of text.split('\n')) {
+    if (/^\s*```/.test(line)) fence = !fence;
+    const m = !fence && /^(#{1,3})\s+(.*)$/.exec(line);
+    const sub = m && m[1].length === 3 ? /^(S\d+)\b/i.exec(m[2])?.[1]?.toUpperCase() : null;
+    if (m && (m[1].length < 3 || sub)) {
+      blocks.push(cur);
+      cur = { level: m[1].length, head: line, sub, lines: [line] };
+    } else cur.lines.push(line);
+  }
+  blocks.push(cur);
+  return blocks.filter((b) => b.lines.join('').trim());
+}
+function cmdPlan({ pos, opt }) {
+  const { dir } = requireRun();
+  const file = path.join(dir, 'PLAN.md');
+  const text = readText(file);
+  if (!text.trim()) fail(`No PLAN.md yet in ${dir}.`);
+  const blocks = planBlocks(text);
+  const subs = blocks.filter((b) => b.sub).map((b) => b.sub);
+  const show = (b) => out(b.lines.join('\n').replace(/\n+$/, ''));
+  if (opt.summary) {
+    for (const b of blocks) {
+      if (b.level === 1) show(b);
+      else if (b.level === 2 && PLAN_FOR_MANAGER.test(b.head)) show(b);
+      else if (b.sub) {
+        out(b.head);
+        for (const l of b.lines.slice(1)) if (/^\s*-\s*\**(Owner|Depends|Parallel|Needs new secret)/i.test(l)) out(l);
+      }
+    }
+    out(`\n(${subs.length} subtasks; full plan ${text.split('\n').length} lines: ${file})`);
+    return;
+  }
+  const asked = opt.all ? [...subs] : pos.join(',').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+  if (!asked.length && !opt.all) fail('Usage: team.mjs plan <S1[,S2…]> (a worker\'s part) | plan --all (every subtask: reviewer, security) | plan --summary (the manager\'s view)');
+  const missing = asked.filter((s) => !subs.includes(s));
+  if (missing.length) fail(`${missing.join(', ')} not in PLAN.md (has: ${subs.join(', ') || 'no subtasks'})`);
+  // a subtask that builds on another needs to see it: follow "Depends on: S1, S3" (transitively).
+  // "Parallel-safe with: …" often shares the line (after "-" or "·"), so stop there; "S1–S5" is a range.
+  const want = [...asked];
+  for (let i = 0; i < want.length; i++) {
+    const line = blocks.find((x) => x.sub === want[i]).lines.find((l) => /Depends on:/i.test(l)) || '';
+    const part = /Depends on:(.*?)(?=Parallel|$)/i.exec(line)?.[1] || '';
+    for (const m of part.matchAll(/\bS(\d+)(?:\s*[–—-]\s*S?(\d+))?/gi)) {
+      const [a, b] = [Number(m[1]), Number(m[2] || m[1])];
+      for (let n = Math.min(a, b); n <= Math.max(a, b); n++) {
+        const id = `S${n}`;
+        if (subs.includes(id) && !want.includes(id)) want.push(id);
+      }
+    }
+  }
+  const added = want.filter((s) => !asked.includes(s));
+  let inSubtasks = false;
+  for (const b of blocks) {
+    if (b.level === 1) { show(b); continue; }
+    if (b.level === 2) {
+      inSubtasks = /^##\s+Subtasks/i.test(b.head);
+      if (inSubtasks) out(`\n${b.head}`);
+      else if (!PLAN_MANAGER_ONLY.test(b.head)) show(b);
+      continue;
+    }
+    if (b.sub && want.includes(b.sub)) show(b);
+  }
+  if (opt.all) { out(`\n(all ${subs.length} subtasks; manager-only sections left out; full plan: ${file})`); return; }
+  out(`\n(${added.length ? `included because ${asked.join(', ')} depends on them: ${added.join(', ')}; ` : ''}`
+    + `other subtasks: ${subs.filter((s) => !want.includes(s)).join(', ') || 'none'}; full plan: ${file})`);
+}
+
+// ---------------------------------------------------------------- usage: tokens of a run (Claude transcripts)
+function cmdUsage({ pos, opt }) {
+  requireTeam();
+  const id = pos[0] || currentRunId(ROOT) || listRuns().pop();
+  const st = id ? loadStatus(ROOT, id) : null;
+  if (!st) fail(`No run found${pos[0] ? `: ${pos[0]}` : ''}. Runs: ${listRuns().join(', ') || '-'}`);
+  const { rows, total } = runUsage(ROOT, runDir(ROOT, id), st);
+  if (!rows.length) { out(`No Claude Code transcript found for run ${id} (CLI workers on gemini/codex are not counted).`); return; }
+  const k = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
+  const pct = (n) => `${Math.round((n / (total.weighted || 1)) * 100)}%`;
+  const workers = rows.filter((r) => r.role !== 'manager');
+  const wTurns = workers.reduce((s, r) => s + r.turns, 0);
+  const perTurn = wTurns ? (workers.reduce((s, r) => s + r.calls, 0) / wTurns).toFixed(1) : '-';
+  const byRole = {};
+  for (const r of rows) byRole[r.role] = (byRole[r.role] || 0) + r.weighted;
+  const roles = Object.entries(byRole).sort((a, b) => b[1] - a[1]).map(([r, w]) => `${r} ${pct(w)}`).join(' · ');
+  if (opt.short) {
+    out(`${k(total.weighted)} weighted tokens · ${total.turns} turns (workers ${perTurn} tool calls/turn) · ${roles}`);
+    return;
+  }
+  out(`Token usage of run ${id} (Claude Code transcripts; CLI workers on gemini/codex are not counted)`);
+  out(`${'agent'.padEnd(22)} ${'model'.padEnd(16)} ${'turns'.padStart(5)} ${'calls/turn'.padStart(10)} ${'max ctx'.padStart(8)} ${'cache read'.padStart(10)} ${'cache write'.padStart(11)} ${'output'.padStart(7)} ${'weighted'.padStart(9)} ${'%'.padStart(4)}`);
+  for (const r of rows) {
+    out(`${r.key.slice(0, 22).padEnd(22)} ${String(r.model || '-').replace(/^claude-/, '').slice(0, 16).padEnd(16)} ${String(r.turns).padStart(5)} ${(r.turns ? (r.calls / r.turns).toFixed(1) : '-').padStart(10)} ${k(r.maxCtx).padStart(8)} ${k(r.cacheRead).padStart(10)} ${k(r.cacheWrite).padStart(11)} ${k(r.output).padStart(7)} ${k(r.weighted).padStart(9)} ${pct(r.weighted).padStart(4)}`);
+  }
+  const share = (n) => `${Math.round((n / (total.weighted || 1)) * 100)}%`;
+  out(`total: ${total.turns} turns · ${k(total.weighted)} weighted (cache read ${share(total.cacheRead * 0.1)} · output ${share(total.output * 5)} · cache write ${share(total.cacheWrite * 1.25)})`);
+  out(`by role: ${roles}`);
+  out('weighted = input-equivalent tokens: cache read ×0.1, cache write ×1.25, output ×5. Model price differences (Opus vs Sonnet) are not included.');
+  if (wTurns && Number(perTurn) < 1.5) out(`hint: workers average ${perTurn} tool calls per turn; every turn re-sends the whole context. Batch reads (CONTRACT §11).`);
 }
 
 // ---------------------------------------------------------------- questions / answers
@@ -983,6 +1093,8 @@ start "<task>" [--approval plan|auto|phase] [--host h]   open a run (marks this 
 resume [run-id] [--host h] · end [--status done|cancelled]
 brief [--if-active] [--hook]             compact state of the active run
 brief-template <role>                    skeleton of a self-contained worker brief
+plan <S1[,S2…]> | --all | --summary     a worker's part of PLAN.md (+ what it depends on) | every subtask | the manager's view
+usage [run-id] [--short]                 tokens per agent of a run, from the Claude Code transcripts
 phase <name> <status> [--note] [--next "<…>"] · set next "<…>" · set size S|M|L [--note]
 agent <key> <agentId>                    manual record (Claude Code hooks record subagents themselves)
 worker <role> --brief-file f [--key k] [--host h] [--bg] [--model m]   run a worker as a headless agent CLI
@@ -1001,7 +1113,7 @@ lint                                     check ledgers, agents, hooks, project c
 
 const CMDS = {
   setup: cmdSetup, knowledge: cmdKnowledge, init: cmdInit, config: cmdConfig, start: cmdStart, resume: cmdResume, end: cmdEnd, brief: cmdBrief,
-  'brief-template': cmdBriefTemplate, phase: cmdPhase, set: cmdSet, agent: cmdAgent, question: cmdQuestion,
+  'brief-template': cmdBriefTemplate, plan: cmdPlan, usage: cmdUsage, phase: cmdPhase, set: cmdSet, agent: cmdAgent, question: cmdQuestion,
   answer: cmdAnswer, approve: cmdApprove, approvals: cmdApprovals, decide: cmdDecide, decisions: cmdDecisions,
   lesson: cmdLesson, rules: cmdRules, onboard: cmdOnboard, lint: cmdLint,
   worker: cmdWorker, wait: cmdWait, workers: cmdWorkers, kill: cmdKill, playbook: cmdPlaybook, install: cmdInstall,

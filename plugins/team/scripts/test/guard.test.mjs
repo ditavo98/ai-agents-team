@@ -259,11 +259,25 @@ test('hooks record Claude subagents: dispatch → running, SubagentStop → STAT
   agentPost(PLAIN, 'team:qa', GOOD_BRIEF('qa'), { agentId: 'agent-plain' });
   agentPost(MGR, 'Explore', 'look', { agentId: 'agent-explore' });
   assert.doesNotMatch(team('brief'), /agent-plain|agent-explore/);
+  // SendMessage to a finished worker = same worker, next round; its next reply updates the record
+  const post = (session, to) => hook('post', { session_id: session, hook_event_name: 'PostToolUse', tool_name: 'SendMessage', tool_input: { to, message: 'MODE fix: RUN/review/review-1.md RV-1' }, tool_response: {} });
+  post(PLAIN, 'agent-dev-9'); // not the manager: ignored
+  assert.match(team('brief'), /dev:S3=done\(fail\)/);
+  post(MGR, 'agent-dev-9');
+  const during = team('brief');
+  assert.match(during, /dev:S3=running round 2 id=agent-dev-9/);
+  assert.doesNotMatch(during, /last reply dev:S3/);
+  hook('subagent-stop', { session_id: MGR, agent_id: 'agent-dev-9', agent_type: 'team:dev', agent_transcript_path: tp, transcript_path: '/x/main.jsonl', last_assistant_message: 'STATUS: ok\nNEXT: qa re-check' });
+  assert.match(team('brief'), /dev:S3=done\(ok\) round 2 id=agent-dev-9/);
+  const rec = JSON.parse(fs.readFileSync(path.join(ROOT, '.team', 'runs', fs.readFileSync(path.join(ROOT, '.team', 'runs', 'CURRENT'), 'utf8').trim(), 'workers', 'dev-S3.json'), 'utf8'));
+  assert.equal(rec.rounds, 2);
+  assert.equal(rec.transcript, tp);
+  assert.equal(rec.session_transcript, '/x/main.jsonl');
   // wait/kill are for CLI workers only
   const w = spawnSync('node', [TEAM, 'wait', 'dev:S3'], { cwd: ROOT, env: ENV, encoding: 'utf8' });
   assert.notEqual(w.status, 0); assert.match(w.stderr, /Claude subagent/);
   assert.match(team('kill', '--all'), /nothing running/);
-  assert.match(team('workers'), /dev:S3 · dev subagent agent-dev-9 · done fail/);
+  assert.match(team('workers'), /dev:S3 · dev subagent agent-dev-9 · done ok/);
 });
 
 test('guard fails open on garbage input', () => {

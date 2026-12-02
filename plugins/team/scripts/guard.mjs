@@ -16,7 +16,7 @@ import {
   ROLES, READONLY_ROLES, TEAM_BIN, PLUGIN_ROOT, stateDir, knowledgeDir, findProjectRoot, teamDir, hasTeam,
   loadConfig, currentRunId, loadStatus, readJSON, writeJSON, relToRoot, isUnder, isTmp, matchAny,
   isSecretPath, exists, nowIso, briefProblem, activeRunDir, workerMetas, extractReply, recordWorkerStart, recordWorkerReply,
-  knowledgeHome, knowledgeFix,
+  recordWorkerResume, knowledgeHome, knowledgeFix,
 } from './lib/common.mjs';
 import { parseCommand, writeTargets, base } from './lib/shell.mjs';
 import { normalizeHookInput, denyOutput, contextOutput } from './lib/hosts.mjs';
@@ -447,7 +447,7 @@ function recordDispatch(input) {
   const tr = input.tool_response;
   const agentId = (tr && typeof tr === 'object' && tr.agentId)
     || /agentId["'\s:]+([\w-]{6,})/.exec(typeof tr === 'string' ? tr : JSON.stringify(tr || ''))?.[1] || null;
-  const meta = recordWorkerStart(dir, { role, brief: ti.prompt, agentId });
+  const meta = recordWorkerStart(dir, { role, brief: ti.prompt, agentId, extra: { session_transcript: input.transcript_path || null } });
   if (!meta || meta.status !== 'running') return;
   const background = tr && typeof tr === 'object' && (tr.isAsync || /async/.test(String(tr.status || '')));
   if (background) return; // SubagentStop records the reply
@@ -476,12 +476,27 @@ function recordStop(input, role, text) {
   let meta = input.agent_id
     ? metas.find((m) => m.agentId === input.agent_id)
     : metas.find((m) => m.native && m.role === role && m.status === 'running'); // older hosts: no agent_id
-  if (!meta) meta = recordWorkerStart(dir, { role, brief: firstUserText(input.agent_transcript_path), agentId: input.agent_id });
-  if (meta && meta.status === 'running') recordWorkerReply(meta, text || '');
+  const extra = { transcript: input.agent_transcript_path || null, session_transcript: input.transcript_path || null };
+  if (!meta) meta = recordWorkerStart(dir, { role, brief: firstUserText(input.agent_transcript_path), agentId: input.agent_id, extra });
+  // every round counts: the first reply, and each reply after a SendMessage continuation
+  if (meta) recordWorkerReply(meta, text || '', Object.fromEntries(Object.entries(extra).filter(([, v]) => v)));
+}
+/** SendMessage to a team worker = the same worker (same context) gets its next step. */
+function recordResume(input) {
+  if (input.agent_type) return;
+  const to = String(input.tool_input?.to || '').trim();
+  if (!to) return;
+  const ctx = context(input);
+  if (!ctx.isManager) return;
+  const dir = activeRunDir(ctx.root);
+  if (!dir) return;
+  const meta = workerMetas(dir).find((m) => m.native && (m.agentId === to || m.key === to));
+  if (meta && meta.status !== 'running') recordWorkerResume(meta);
 }
 
 function post(input) {
   if (input.tool_name === 'Agent' || input.tool_name === 'Task') return recordDispatch(input);
+  if (input.tool_name === 'SendMessage') return recordResume(input);
   if (input.tool_name !== 'Bash') return;
   const f = lockSnap(input.session_id + (input.agent_id || process.env.TEAM_WORKER || ''));
   const snap = readJSON(f);

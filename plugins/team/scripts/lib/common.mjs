@@ -186,7 +186,7 @@ export function workerKeyBase(role, brief) {
   return `${role}:${sub || mode || 'run'}`;
 }
 /** Record a Claude subagent as started (idempotent per agentId). Returns its record. */
-export function recordWorkerStart(dir, { role, brief, agentId, host = 'claude' }) {
+export function recordWorkerStart(dir, { role, brief, agentId, host = 'claude', extra = {} }) {
   const metas = workerMetas(dir);
   const known = agentId && metas.find((m) => m.agentId === agentId);
   if (known) return known;
@@ -196,7 +196,7 @@ export function recordWorkerStart(dir, { role, brief, agentId, host = 'claude' }
   for (let n = 1; n < 100; n++) {
     const key = n === 1 ? base : `${base}#${n}`;
     const file = path.join(wd, `${keySlug(key)}.json`);
-    const meta = { key, role, host, native: true, agentId: agentId || null, started: nowIso(), status: 'running' };
+    const meta = { key, role, host, native: true, agentId: agentId || null, started: nowIso(), status: 'running', rounds: 1, ...extra };
     try {
       fs.writeFileSync(file, JSON.stringify(meta, null, 2) + '\n', { flag: 'wx' }); // exclusive: parallel dispatches never clobber
       return { file, ...meta };
@@ -204,11 +204,16 @@ export function recordWorkerStart(dir, { role, brief, agentId, host = 'claude' }
   }
   return null;
 }
-/** Record a worker's final reply (its §R block, or no-reply). */
-export function recordWorkerReply(meta, text) {
+/** Record a worker's final reply (its §R block, or no-reply). Called again after each SendMessage round. */
+export function recordWorkerReply(meta, text, extra = {}) {
   const f = replyFields(extractReply(text));
   const { file, ...rest } = meta;
-  writeJSON(file, { ...rest, status: 'done', result: f.status || 'no-reply', next: f.next, summary: f.summary, ended: nowIso() });
+  writeJSON(file, { ...rest, ...extra, status: 'done', result: f.status || 'no-reply', next: f.next, summary: f.summary, ended: nowIso() });
+}
+/** A worker that finished gets more work through SendMessage (same context): mark it running again. */
+export function recordWorkerResume(meta) {
+  const { file, ...rest } = meta;
+  writeJSON(file, { ...rest, status: 'running', rounds: (rest.rounds || 1) + 1, resumed: nowIso() });
 }
 
 // ---------- globs ----------

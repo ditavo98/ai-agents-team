@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 // team guard: the mechanical lint rules (G1–G10). Runs as a hook of the agent host.
 //   guard.mjs pre            before a tool call (Bash, Read, Grep, Glob, Edit, Write, MultiEdit, NotebookEdit, Agent, Task)
-//   guard.mjs post           after a shell call → G9 lockfile warning
+//   guard.mjs post           after a shell call → G9 lockfile warning; after an Agent dispatch → record the worker
 //   guard.mjs prompt         user prompt        → mark manager session, correction/stop nudges
-//   guard.mjs subagent-stop  Claude SubagentStop → worker reply must end with the §R block
+//   guard.mjs subagent-stop  Claude SubagentStop → worker reply must end with the §R block; record its STATUS/NEXT
 //   --host claude (default) | gemini: input/output dialect, see lib/hosts.mjs
 // A worker started by `team.mjs worker` carries its role in TEAM_ROLE (hooks inherit the env).
 // Outside a team session only G1 (no AI co-author trailer in commits) applies.
@@ -15,7 +15,8 @@ import { fileURLToPath } from 'node:url';
 import {
   ROLES, READONLY_ROLES, TEAM_BIN, PLUGIN_ROOT, stateDir, knowledgeDir, findProjectRoot, teamDir, hasTeam,
   loadConfig, currentRunId, loadStatus, readJSON, writeJSON, relToRoot, isUnder, isTmp, matchAny,
-  isSecretPath, exists, nowIso, briefProblem,
+  isSecretPath, exists, nowIso, briefProblem, activeRunDir, workerMetas, extractReply, recordWorkerStart, recordWorkerReply,
+  knowledgeHome, knowledgeFix,
 } from './lib/common.mjs';
 import { parseCommand, writeTargets, base } from './lib/shell.mjs';
 import { normalizeHookInput, denyOutput, contextOutput } from './lib/hosts.mjs';
@@ -425,7 +426,62 @@ function snapshotLocks(ctx, raw) {
   if (!parseCommand(raw).some((s) => PM.has(base(s.words[0])))) return;
   writeJSON(lockSnap(ctx.input.session_id + (ctx.input.agent_id || process.env.TEAM_WORKER || '')), { root: ctx.root, at: nowIso(), locks: hashLocks(ctx.root) });
 }
+// ---------------------------------------------------------------- worker bookkeeping (Claude subagents)
+// The manager no longer spends a turn per dispatch on `team.mjs agent/phase`: the hooks write RUN/workers/<key>.json.
+function responseText(tr) {
+  if (typeof tr === 'string') return tr;
+  if (!tr || typeof tr !== 'object') return '';
+  const parts = [];
+  for (const c of Array.isArray(tr.content) ? tr.content : []) if (c?.type === 'text' && c.text) parts.push(c.text);
+  for (const k of ['result', 'text', 'output']) if (typeof tr[k] === 'string') parts.push(tr[k]);
+  return parts.join('\n');
+}
+function recordDispatch(input) {
+  const ti = input.tool_input || {};
+  const role = roleOf(ti.subagent_type);
+  if (!role || input.agent_type) return;
+  const ctx = context(input);
+  if (!ctx.isManager) return;
+  const dir = activeRunDir(ctx.root);
+  if (!dir) return;
+  const tr = input.tool_response;
+  const agentId = (tr && typeof tr === 'object' && tr.agentId)
+    || /agentId["'\s:]+([\w-]{6,})/.exec(typeof tr === 'string' ? tr : JSON.stringify(tr || ''))?.[1] || null;
+  const meta = recordWorkerStart(dir, { role, brief: ti.prompt, agentId });
+  if (!meta || meta.status !== 'running') return;
+  const background = tr && typeof tr === 'object' && (tr.isAsync || /async/.test(String(tr.status || '')));
+  if (background) return; // SubagentStop records the reply
+  const text = responseText(tr);
+  if (extractReply(text)) recordWorkerReply(meta, text);
+}
+function firstUserText(transcript) {
+  if (!transcript || !exists(transcript)) return '';
+  for (const l of fs.readFileSync(transcript, 'utf8').split('\n', 50)) {
+    try {
+      const j = JSON.parse(l);
+      const msg = j.message || j;
+      if (j.type !== 'user' && msg.role !== 'user') continue;
+      if (typeof msg.content === 'string') return msg.content;
+      if (Array.isArray(msg.content)) return msg.content.filter((c) => c.type === 'text').map((c) => c.text).join('\n');
+    } catch { /* skip */ }
+  }
+  return '';
+}
+function recordStop(input, role, text) {
+  const mgr = managerSession(input.session_id);
+  if (!mgr?.root) return;
+  const dir = activeRunDir(mgr.root);
+  if (!dir) return;
+  const metas = workerMetas(dir);
+  let meta = input.agent_id
+    ? metas.find((m) => m.agentId === input.agent_id)
+    : metas.find((m) => m.native && m.role === role && m.status === 'running'); // older hosts: no agent_id
+  if (!meta) meta = recordWorkerStart(dir, { role, brief: firstUserText(input.agent_transcript_path), agentId: input.agent_id });
+  if (meta && meta.status === 'running') recordWorkerReply(meta, text || '');
+}
+
 function post(input) {
+  if (input.tool_name === 'Agent' || input.tool_name === 'Task') return recordDispatch(input);
   if (input.tool_name !== 'Bash') return;
   const f = lockSnap(input.session_id + (input.agent_id || process.env.TEAM_WORKER || ''));
   const snap = readJSON(f);
@@ -449,6 +505,8 @@ function prompt(input) {
   if (!envRole() && /(?:^|[\s>])\/?team:lead\b|^\s*\/lead\b/.test(text)) {
     markManager(input.session_id, findProjectRoot(cwd), 'prompt');
     out.push(`[team] TEAM_BIN=${TEAM_BIN}`);
+    const kh = knowledgeHome();
+    if (!kh.ok) out.push(`[team] WARNING: shared knowledge missing (${kh.problem}): the team rules and global decisions are NOT loaded on this machine. Tell the user first, in Vietnamese. Fix: ${knowledgeFix(TEAM_BIN)}`);
   }
   if (managerSession(input.session_id)) {
     if (STOP.test(text)) out.push(`[team] The user said STOP: dispatch nothing new, stop running workers (Claude Code: TaskStop; CLI workers: \`node "${TEAM_BIN}" kill --all\`), report where things stand, wait.`);
@@ -475,14 +533,17 @@ function lastAssistantText(input) {
   return null;
 }
 function subagentStop(input) {
-  if (!roleOf(input.agent_type) || input.stop_hook_active) return;
+  const role = roleOf(input.agent_type);
+  if (!role) return;
   const text = lastAssistantText(input);
-  if (text == null) return;
-  if (/^STATUS:\s*(ok|warn|fail|blocked)\b/m.test(text)) return;
-  process.stdout.write(JSON.stringify({
-    decision: 'block',
-    reason: 'End your reply with the CONTRACT §R block: STATUS (ok|warn|fail|blocked) / OUTPUT / SUMMARY / NEXT, plus ERROR or QUESTION when needed.',
-  }));
+  if (text != null && !input.stop_hook_active && !/^STATUS:\s*(ok|warn|fail|blocked)\b/m.test(text)) {
+    process.stdout.write(JSON.stringify({
+      decision: 'block',
+      reason: 'End your reply with the CONTRACT §R block: STATUS (ok|warn|fail|blocked) / OUTPUT / SUMMARY / NEXT, plus ERROR or QUESTION when needed.',
+    }));
+    return;
+  }
+  recordStop(input, role, text);
 }
 
 // ---------------------------------------------------------------- main

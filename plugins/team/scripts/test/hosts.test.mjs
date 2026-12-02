@@ -169,7 +169,9 @@ test('worker runs the host CLI headless with the role, and parses the §R block'
   assert.deepEqual(c.argv.slice(0, 3), ['--approval-mode', 'yolo', '-p']);
   assert.match(c.argv[3], /You are \*\*architect\*\*[\s\S]*## Brief from the manager\nTASK: architect job/);
   assert.equal(fs.realpathSync(c.cwd), ROOT);
-  assert.match(team('brief'), /CLI runs: architect:plan=done\(ok\)/);
+  const b = team('brief');
+  assert.match(b, /RUNS: .*architect:plan=done\(ok\)/);
+  assert.match(b, /last reply architect:plan \(ok\) says: dev/);
 });
 test('codex workers: read-only sandbox for read-only roles, reply from --output-last-message', () => {
   fs.rmSync(CALLS, { force: true });
@@ -184,12 +186,21 @@ test('codex workers: read-only sandbox for read-only roles, reply from --output-
   const bad = run(['config', '--set', 'workers={"reviewer":"cursor"}']);
   assert.notEqual(bad.status, 0); assert.match(bad.stderr, /not a worker host/);
 });
-test('claude workers get the role tools pre-approved (with --unguarded on a machine without the plugin)', () => {
+test('claude workers get only the role tools, no MCP or skills, and the agent file model (with --unguarded on a machine without the plugin)', () => {
   fs.rmSync(CALLS, { force: true });
   team('worker', 'security', '--host', 'claude', '--unguarded', '--key', 'sec', '--brief', brief('security'));
   const { argv } = calls()[0];
   assert.equal(argv[0], '-p');
-  assert.equal(argv[argv.indexOf('--allowedTools') + 1], 'Read,Grep,Glob,Bash,Write,WebSearch,WebFetch');
+  const tools = 'Read,Grep,Glob,Bash,Write,WebSearch,WebFetch';
+  assert.equal(argv[argv.indexOf('--allowedTools') + 1], tools);
+  assert.equal(argv[argv.indexOf('--tools') + 1], tools);
+  assert.ok(argv.includes('--strict-mcp-config') && argv.includes('--disable-slash-commands'), argv.join(' '));
+  assert.ok(!argv.includes('--bare'), '--bare would skip the guard hooks');
+  assert.equal(argv[argv.indexOf('--model') + 1], 'sonnet'); // security.md: model: sonnet
+  team('worker', 'architect', '--host', 'claude', '--unguarded', '--key', 'arch', '--brief', brief('architect'));
+  assert.equal(calls()[1].argv.includes('--model'), false); // model: inherit → the CLI default
+  team('worker', 'architect', '--host', 'claude', '--unguarded', '--key', 'arch2', '--model', 'opus', '--brief', brief('architect'));
+  assert.equal(calls()[2].argv[calls()[2].argv.indexOf('--model') + 1], 'opus');
 });
 test('a reply without the §R block is flagged, not invented', () => {
   const o = execFileSync('node', [TEAM, 'worker', 'qa', '--key', 'qa1', '--brief', brief('qa')], { cwd: ROOT, env: { ...ENV, FAKE_NO_REPLY: '1' }, encoding: 'utf8' });

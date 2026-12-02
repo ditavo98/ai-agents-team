@@ -10,6 +10,7 @@ import {
   findProjectRoot, teamDir, hasTeam, loadConfig, currentRunId, runDir, loadStatus, saveStatus, readJSON, writeJSON,
   exists, isDir, today, nowIso, findSecret, mask, parseEntries, nextId, RULE_HEAD, DEC_HEAD, ledgerPaths, readText,
   home, userDir, saveHome, briefProblem, frontmatter, stripFrontmatter,
+  workersDir, keySlug, workerMetas, extractReply, replyFields, knowledgeHome, knowledgeFix,
 } from './lib/common.mjs';
 import {
   WORKER_HOSTS, ALL_HOSTS, detectHost, workerCommand, guardStatus, onPath, contextOutput,
@@ -62,8 +63,78 @@ function checkNoSecret(fields) {
 function cmdSetup({ opt }) {
   const k = opt.home ? path.resolve(String(opt.home)) : knowledgeDir();
   if (!k || !isDir(k)) fail('Pass --home <path to the ai-agents-team repo knowledge/ folder>.');
+  if (!exists(path.join(k, 'RULES.md'))) fail(`${k} has no RULES.md: pass the knowledge/ folder of an ai-agents-team clone.`);
   saveHome({ knowledge: k, set_at: nowIso() });
   out(`knowledge home → ${k}\n(saved in ${teamHomeFile()})`);
+  const kl = knowledgeLine(knowledgeSync());
+  if (kl) out(kl);
+}
+const NOT_SHARED_YET = 'Only on this machine until the ai-agents-team repo is committed and pushed (ask the user; `knowledge` prints the commands).';
+
+// ---------------------------------------------------------------- knowledge: loaded? shared with other machines?
+// knowledge/ is read straight from a git clone of this repo. A lesson or global decision recorded here reaches
+// other machines only after commit + push here and pull there; the team never commits on its own (DEC-G-002).
+const LEDGERS = ['RULES.md', 'DECISIONS.md'];
+function knowledgeSync() {
+  const kh = knowledgeHome();
+  const s = { ...kh, git: false, repo: null, changed: [], ids: [], ahead: 0, behind: 0 };
+  if (!kh.ok) return s;
+  const g = (...a) => spawnSync('git', ['-C', kh.dir, ...a], { encoding: 'utf8' });
+  const top = g('rev-parse', '--show-toplevel');
+  if (top.status !== 0) return s; // not a git clone: nothing to sync
+  s.git = true; s.repo = top.stdout.trim();
+  s.changed = LEDGERS.filter((f) => g('status', '--porcelain', '--', f).stdout.trim());
+  const hasHead = g('rev-parse', '--verify', '--quiet', 'HEAD').status === 0;
+  for (const f of s.changed) {
+    const tracked = hasHead && g('ls-files', '--error-unmatch', '--', f).status === 0;
+    const added = tracked ? g('diff', '-U0', 'HEAD', '--', f).stdout.split('\n').filter((l) => l.startsWith('+### ')).map((l) => l.slice(1)).join('\n')
+      : readText(path.join(kh.dir, f));
+    s.ids.push(...(added.match(/^### (R-[A-Z]+-\d+|DEC-[GP]-\d{3})\b/gm) || []).map((h) => h.slice(4)));
+  }
+  const up = g('rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}');
+  s.upstream = up.status === 0 ? up.stdout.trim() : null;
+  const count = (range) => { const r = g('rev-list', '--count', range); return r.status === 0 ? Number(r.stdout.trim()) || 0 : 0; };
+  s.ahead = count('@{u}..HEAD');
+  s.behind = count('HEAD..@{u}'); // as of the last fetch
+  return s;
+}
+/** One line for `brief` when the team runs without its knowledge or this machine holds unshared lessons. */
+function knowledgeLine(s) {
+  if (!s.ok) return `KNOWLEDGE: MISSING (${s.problem}). Rules and global decisions are NOT loaded: tell the user now. Fix: ${knowledgeFix(TEAM_BIN)}`;
+  const parts = [];
+  if (s.changed.length) parts.push(`not committed: ${s.ids.length ? s.ids.join(', ') : `edits in ${s.changed.join(', ')}`}`);
+  if (s.ahead) parts.push(`${s.ahead} commit(s) not pushed`);
+  if (s.behind) parts.push(`${s.behind} commit(s) from other machines not pulled yet`);
+  if (s.git && !s.upstream) parts.push('this clone has no upstream branch, so nothing here reaches other machines');
+  return parts.length ? `KNOWLEDGE: out of sync with other machines (${parts.join('; ')}). Details: node "${TEAM_BIN}" knowledge` : null;
+}
+function cmdKnowledge() {
+  const s = knowledgeSync();
+  if (!s.ok) {
+    out(`knowledge: MISSING (${s.problem})`);
+    out('The team runs without its rules and global decisions until this is fixed.');
+    out(`Fix: ${knowledgeFix(TEAM_BIN)}`);
+    process.exitCode = 1;
+    return;
+  }
+  const n = (f, re) => parseEntries(readText(path.join(s.dir, f)), re).length;
+  out(`knowledge: ${s.dir}${s.repo ? ` (git repo ${s.repo})` : ' (not a git repo: other machines never see these changes)'}`);
+  out(`rules ${n('RULES.md', RULE_HEAD)} · decisions ${n('DECISIONS.md', DEC_HEAD)}`);
+  if (!s.git) return;
+  if (!s.upstream) out('- this clone has no upstream branch: other machines cannot get anything from it. Clone from the shared remote, or `git push -u origin <branch>` once.');
+  if (s.upstream && !s.changed.length && !s.ahead && !s.behind) { out('in sync: other machines have everything recorded here (as of the last fetch).'); return; }
+  if (s.behind) out(`- ${s.behind} commit(s) from other machines not pulled yet (as of the last fetch): git -C "${s.dir}" pull --ff-only`);
+  if (s.changed.length || s.ahead) {
+    out(`- not on other machines yet: ${[s.changed.length ? `uncommitted ${s.ids.length ? s.ids.join(', ') : s.changed.join(', ')}` : '', s.ahead ? `${s.ahead} commit(s) not pushed` : ''].filter(Boolean).join('; ')}`);
+    out('To share them (ask the user first: commit and push need their yes, DEC-G-002):');
+    if (s.changed.length) {
+      out(`  git -C "${s.dir}" add ${s.changed.join(' ')}`);
+      out(`  git -C "${s.dir}" commit -m "knowledge: ${s.ids.length ? `add ${s.ids.join(', ')}` : 'update ledgers'}"`);
+    }
+    out(`  node "${TEAM_BIN}" approve push --match "${s.dir}" --quote "<the user's words>"`);
+    out(`  git -C "${s.dir}" push`);
+    out('Then on each other machine: git pull in its ai-agents-team clone (knowledge is read from there directly).');
+  }
 }
 
 function detectCommands(root) {
@@ -197,22 +268,35 @@ function cmdEnd({ opt }) {
   saveStatus(ROOT, id, st);
   try { fs.unlinkSync(path.join(teamDir(ROOT), 'runs', 'CURRENT')); } catch { /* ignore */ }
   out(`run ${id} closed (${st.result}). Manager mode off for this session.`);
+  const kl = knowledgeLine(knowledgeSync());
+  if (kl) out(`${kl}\nTell the user; share only on their yes.`);
 }
 function cmdPhase({ pos, opt }) {
   const { id, st } = requireRun();
   const [name, status] = pos;
-  if (!name || !['running', 'ok', 'warn', 'fail', 'blocked', 'skipped'].includes(status)) fail('Usage: team.mjs phase <name> running|ok|warn|fail|blocked|skipped [--note "…"]');
-  st.phases[name] = { status, note: opt.note || '', at: nowIso() };
+  if (!name || !['running', 'ok', 'warn', 'fail', 'blocked', 'skipped'].includes(status)) fail('Usage: team.mjs phase <name> running|ok|warn|fail|blocked|skipped [--note "…"] [--next "…"]');
+  st.phases[name] = { status, note: opt.note && opt.note !== true ? String(opt.note) : '', at: nowIso() };
+  if (opt.next && opt.next !== true) { st.next = String(opt.next); st.next_at = nowIso(); }
   saveStatus(ROOT, id, st);
-  out(`phase ${name} = ${status}`);
+  out(`phase ${name} = ${status}${opt.next && opt.next !== true ? ` · next = ${st.next}` : ''}`);
 }
-function cmdSet({ pos }) {
+function cmdSet({ pos, opt }) {
   const { id, st } = requireRun();
   const [key, ...rest] = pos;
-  if (key !== 'next' || !rest.length) fail('Usage: team.mjs set next "<next step>"');
-  st.next = rest.join(' ');
-  saveStatus(ROOT, id, st);
-  out(`next = ${st.next}`);
+  if (key === 'next' && rest.length) {
+    st.next = rest.join(' '); st.next_at = nowIso();
+    saveStatus(ROOT, id, st);
+    out(`next = ${st.next}`);
+    return;
+  }
+  if (key === 'size' && ['S', 'M', 'L'].includes(String(rest[0] || '').toUpperCase())) {
+    st.size = String(rest[0]).toUpperCase();
+    st.size_note = opt.note && opt.note !== true ? String(opt.note) : rest.slice(1).join(' ');
+    saveStatus(ROOT, id, st);
+    out(`size = ${st.size}${st.size_note ? ` (${st.size_note})` : ''}`);
+    return;
+  }
+  fail('Usage: team.mjs set next "<next step>" | set size S|M|L [--note "<why>"]');
 }
 function cmdAgent({ pos }) {
   const { id, st } = requireRun();
@@ -239,22 +323,29 @@ function cmdBrief({ opt }) {
   const phases = Object.entries(st.phases).map(([k, v]) => `${k}=${v.status}${v.note ? ` (${v.note.slice(0, 60)})` : ''}`).join(' · ') || '(none yet)';
   const cfg = loadConfig(ROOT);
   const mapped = Object.entries(cfg.workers || {}).filter(([, v]) => v).map(([k, v]) => `${k}→${v}`).join(' ');
-  const cli = workerMetas(dir).map((m) => `${m.key}=${m.status}${m.result ? `(${m.result})` : ''}`).join(' ');
+  const metas = workerMetas(dir);
+  const runs = metas.map((m) => `${m.key}=${m.status}${m.result ? `(${m.result})` : ''}${m.agentId ? ` id=${m.agentId}` : ''}`).join(' · ');
+  const manual = Object.entries(st.agents).filter(([k]) => !metas.some((m) => m.key === k)).map(([k, v]) => `${k}=${v}`).join(' ');
+  const last = metas.filter((m) => m.ended && m.next).sort((a, b) => a.ended.localeCompare(b.ended)).pop();
   const native = !st.host || st.host === 'claude' ? 'Claude subagents team:*' : `team.mjs worker via ${st.host}`;
   const lines = [
     `[team] active run ${id}`,
     `TEAM_BIN: ${TEAM_BIN}`,
     `HOST: ${st.host || '-'} · PLAYBOOK: node "${TEAM_BIN}" playbook --host ${st.host || 'claude'}`,
-    `WORKERS: ${mapped ? `${mapped} (others: ${native})` : native}${cli ? ` · CLI runs: ${cli}` : ''}`,
+    `WORKERS: ${mapped ? `${mapped} (others: ${native})` : native}`,
     `TASK: ${st.task.split('\n')[0].slice(0, 200)}`,
     `RUN: ${dir}`,
-    `APPROVAL: ${st.approval} · plan approved: ${st.plan_approved ? `yes ("${(st.plan_approved_quote || '').slice(0, 60)}")` : 'no'}`,
+    `APPROVAL: ${st.approval} · plan approved: ${st.plan_approved ? `yes ("${(st.plan_approved_quote || '').slice(0, 60)}")` : 'no'}`
+      + ` · SIZE: ${st.size ? `${st.size}${st.size_note ? ` (${st.size_note.slice(0, 80)})` : ''}` : 'not set'}`,
     `PHASES: ${phases}`,
-    `NEXT: ${st.next || '-'}`,
-    `AGENTS: ${Object.entries(st.agents).map(([k, v]) => `${k}=${v}`).join(' ') || '-'}`,
+    `RUNS: ${runs || '-'}`,
+    ...(manual ? [`AGENTS: ${manual}`] : []),
+    `NEXT: ${st.next || '-'}${last && (!st.next_at || last.ended > st.next_at) ? ` · last reply ${last.key} (${last.result}) says: ${last.next}` : ''}`,
     `OPEN QUESTIONS: ${open.map((q) => `${q.id}(${q.agent}): ${q.q.slice(0, 80)}`).join(' | ') || '-'}`,
     `DECISIONS THIS RUN: ${st.decisions.join(', ') || '-'}`,
   ];
+  const kl = knowledgeLine(knowledgeSync());
+  if (kl) lines.push(kl);
   if (opt.hook) lines.push('If this session is the team manager, keep following the /team:lead playbook. Do not re-read files to rebuild state; this brief is the state.');
   out(opt.hook && opt.host === 'gemini' ? contextOutput('gemini', 'SessionStart', lines.join('\n')) : lines.join('\n'));
 }
@@ -367,6 +458,14 @@ function cmdDecide({ opt }) {
       : '--source must be anchored: file:line, DEC/R id, "cmd: … → …", URL, or a quoted user answer. No guesses.');
   }
   checkNoSecret({ decision: opt.decision, why: opt.why, how: opt.how, source: opt.source });
+  // optional: which roles' onboarding lists it, and which rules already state it (onboard skips it then)
+  const roles = opt.roles && opt.roles !== true ? listField(opt.roles) : [];
+  const okRoles = ['all', 'manager', ...ROLES];
+  if (roles.some((r) => !okRoles.includes(r))) fail(`--roles from: ${okRoles.join(', ')}`);
+  const covered = opt['covered-by'] && opt['covered-by'] !== true ? listField(opt['covered-by']) : [];
+  const ruleIds = new Set(loadRules().map((e) => e.m?.[1]));
+  const unknown = covered.filter((r) => !ruleIds.has(r));
+  if (unknown.length) fail(`--covered-by: unknown rule(s) ${unknown.join(', ')}`);
   const file = decisionFile(scope);
   const text = readText(file);
   const entries = parseEntries(text, DEC_HEAD);
@@ -386,6 +485,8 @@ function cmdDecide({ opt }) {
     `**Why:** ${opt.why}`,
     `**How to apply:** ${opt.how}`,
     `**Source:** ${opt.source}${opt.by === 'manager' ? ' (manager default)' : ''}`,
+    ...(roles.length ? [`**Roles:** ${roles.join(', ')}`] : []),
+    ...(covered.length ? [`**Covered by:** ${covered.join(', ')}`] : []),
     `**Status:** ${status}`,
     '',
   ].join('\n');
@@ -393,6 +494,7 @@ function cmdDecide({ opt }) {
   const id0 = currentRunId(ROOT);
   if (id0 && hasTeam(ROOT)) { const st = loadStatus(ROOT, id0); if (st) { st.decisions.push(id); saveStatus(ROOT, id0, st); } }
   out(`${id} recorded (${status}) → ${file}`);
+  if (scope === 'global') out(NOT_SHARED_YET);
 }
 function loadDecisions(scopes) {
   const lp = ledgerPaths(ROOT);
@@ -410,6 +512,8 @@ function cmdDecisions({ opt }) {
   else list = list.filter((e) => !(e.fields.status || '').startsWith('superseded'));
   if (opt.run) { const st = requireRun().st; list = list.filter((e) => st.decisions.includes(e.m?.[1])); }
   if (opt.grep && opt.grep !== true) { const re = new RegExp(String(opt.grep), 'i'); list = list.filter((e) => re.test(e.raw.join('\n'))); }
+  const kh = knowledgeHome();
+  if (!kh.ok && scopes.includes('global')) out(`WARNING: global decisions not loaded: ${kh.problem}. Fix: ${knowledgeFix(TEAM_BIN)}`);
   if (!list.length) { out('(no matching decisions)'); return; }
   for (const e of list) {
     if (opt.full) { out(e.raw.join('\n').trim()); out(''); continue; }
@@ -465,15 +569,27 @@ function cmdLesson({ pos, opt }) {
   const entry = [`### ${id} · roles: ${roles.join(', ')}`, `**Rule:** ${opt.rule}`, `**Why:** ${opt.why} (${today()})`, `**Source:** ${opt.source}`, ''].join('\n');
   fs.writeFileSync(file, text.replace(/\n*$/, '\n\n') + entry);
   out(`${id} added → ${file}`);
+  if (scope === 'global') out(NOT_SHARED_YET);
 }
 
 // ---------------------------------------------------------------- onboard (worker's first call)
 function cmdOnboard({ opt }) {
   const role = String(opt.role || '');
   if (!ROLES.includes(role)) fail(`Usage: team.mjs onboard --role <${ROLES.join('|')}>`);
-  out(readText(CONTRACT_PATH).trim());
-  out(`\n## Rules that apply to you (${role}) — cite by id`);
-  for (const e of rulesFor(role)) out(`- ${e.m?.[1]}: ${e.fields.rule || ''}`);
+  // Every worker pays for this text on every turn, so nothing is printed twice: rules the CONTRACT
+  // cites by id are stated there, and decisions restating a rule in force (Covered by) are skipped.
+  const contract = readText(CONTRACT_PATH).trim();
+  const inContract = new Set(contract.match(/\bR-[A-Z]+-\d+\b/g) || []);
+  const rules = rulesFor(role);
+  const kh = knowledgeHome();
+  out(contract);
+  if (!kh.ok) {
+    out(`\n## WARNING: shared knowledge missing (${kh.problem})`);
+    out('The team rules and global decisions are NOT loaded. Follow the CONTRACT, and end with STATUS: warn');
+    out('with "thiếu knowledge (RULES/DECISIONS)" in SUMMARY so the manager tells the user.');
+  }
+  out(`\n## Rules that apply to you (${role}): cite by id. Rules cited in the CONTRACT are not repeated.`);
+  for (const e of rules.filter((x) => !inContract.has(x.m?.[1]))) out(`- ${e.m?.[1]}: ${e.fields.rule || ''}`);
   if (hasTeam(ROOT)) {
     const cfg = loadConfig(ROOT);
     out('\n## Project config (.team/config.json)');
@@ -484,10 +600,24 @@ function cmdOnboard({ opt }) {
     if (role === 'designer') out(`your write lane: .team/runs/**/design/** ${(cfg.lanes.designer || []).join(', ')}`);
     if (cfg.notes) out(`notes: ${cfg.notes}`);
   }
-  out('\n## Decisions already made (do not re-ask; cite the id)');
+  out('\n## Decisions for your role (do not re-ask; cite the id)');
+  const inForce = new Set([...rules.map((e) => e.m?.[1]), ...inContract]);
   const decs = loadDecisions(['global', 'project']).filter((e) => !(e.fields.status || '').startsWith('superseded'));
-  for (const e of decs) out(`- ${e.m?.[1]} [${e.fields.status}] ${e.m?.[3]}: ${(e.fields.decision || '').slice(0, 140)}`);
-  out(`\nDetails: node "${TEAM_BIN}" decisions --grep <word> --full · node "${TEAM_BIN}" rules --role ${role} --full`);
+  const mine = decs.filter((e) => decisionFor(e, role, inForce));
+  for (const e of mine) out(`- ${e.m?.[1]} [${e.fields.status}] ${e.m?.[3]}: ${(e.fields.decision || '').slice(0, 140)}`);
+  if (!kh.ok) out('- (global decisions not loaded: see WARNING above)');
+  else if (!mine.length) out('- (none beyond the rules above)');
+  const other = decs.length - mine.length;
+  out(`\n${other ? `${other} more decisions are for other roles or restate the rules above. ` : ''}`
+    + `Before asking: node "${TEAM_BIN}" decisions --grep <word> [--full] · rule details: rules --role ${role} --full`);
+}
+function listField(v) { return String(v || '').split(',').map((s) => s.trim()).filter(Boolean); }
+/** Does a decision belong in this role's onboarding? `**Roles:**` limits it; `**Covered by:**` names the rules restating it. */
+function decisionFor(e, role, rulesInForce) {
+  const roles = listField(e.fields.roles);
+  if (roles.length && !roles.includes('all') && !roles.includes(role)) return false;
+  const covered = (e.fields['covered by'] || '').match(/\bR-[A-Z]+-\d+\b/g) || [];
+  return !(covered.length && covered.every((r) => rulesInForce.has(r)));
 }
 
 // ---------------------------------------------------------------- CLI workers (any host)
@@ -502,14 +632,6 @@ function workersConfigProblem(w) {
   }
   return null;
 }
-const workersDir = (dir) => path.join(dir, 'workers');
-const keySlug = (k) => String(k).replace(/[^\w.-]+/g, '-');
-function workerMetas(dir) {
-  const wd = workersDir(dir);
-  let names = [];
-  try { names = fs.readdirSync(wd).filter((n) => n.endsWith('.json')).sort(); } catch { return []; }
-  return names.map((n) => ({ file: path.join(wd, n), ...readJSON(path.join(wd, n), {}) })).filter((m) => m.key);
-}
 function isAlive(pid) { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } }
 function refreshMeta(m) {
   if (m.status === 'running' && m.pid && !isAlive(m.pid)) {
@@ -522,7 +644,11 @@ function sleepMs(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0,
 function roleSpec(role) {
   const text = readText(path.join(PLUGIN_ROOT, 'agents', `${role}.md`));
   const fm = frontmatter(text) || {};
-  return { body: stripFrontmatter(text).trim(), tools: (fm.tools || '').split(',').map((x) => x.trim()).filter(Boolean) };
+  return {
+    body: stripFrontmatter(text).trim(),
+    tools: (fm.tools || '').split(',').map((x) => x.trim()).filter(Boolean),
+    model: fm.model && fm.model !== 'inherit' ? fm.model : '', // Claude model alias from the agent file (e.g. sonnet)
+  };
 }
 function workerPrompt(role, host, brief) {
   return [
@@ -534,14 +660,6 @@ function workerPrompt(role, host, brief) {
     '## Brief from the manager',
     brief.trim(),
   ].join('\n');
-}
-/** The §R block: from the last "STATUS: …" line to the end. */
-function extractReply(text) {
-  const lines = String(text || '').split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (/^\s*STATUS:\s*(ok|warn|fail|blocked)\b/.test(lines[i])) return lines.slice(i).join('\n').replace(/\n?```\s*$/, '').trim();
-  }
-  return null;
 }
 const tail = (t, n) => String(t || '').trim().split('\n').slice(-n).join('\n');
 
@@ -594,9 +712,10 @@ function cmdWorker({ pos, opt }) {
   writeJSON(metaFile, { ...meta, pid: process.pid });
   const lastFile = path.join(wd, `${slug}.last.md`);
   try { fs.unlinkSync(lastFile); } catch { /* none yet */ }
+  const spec = roleSpec(role);
   const [bin, args] = workerCommand(host, {
-    prompt: workerPrompt(role, host, brief), role, readOnly: READONLY_ROLES.includes(role), tools: roleSpec(role).tools,
-    lastFile, model: opt.model && opt.model !== true ? opt.model : '',
+    prompt: workerPrompt(role, host, brief), role, readOnly: READONLY_ROLES.includes(role), tools: spec.tools,
+    lastFile, model: opt.model && opt.model !== true ? opt.model : (host === 'claude' ? spec.model : ''),
   });
   const r = spawnSync(bin, args, {
     cwd: ROOT, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
@@ -618,7 +737,8 @@ function cmdWorker({ pos, opt }) {
     replyText = reply || `(the worker did not end with the §R block) last lines:\n${tail(last || r.stderr, 15)}`;
   }
   fs.writeFileSync(path.join(wd, `${slug}.reply.md`), replyText + '\n');
-  writeJSON(metaFile, { ...meta, pid: process.pid, status: 'done', result, exit: r.status, ended: nowIso() });
+  const { next, summary } = replyFields(result === 'error' ? '' : replyText);
+  writeJSON(metaFile, { ...meta, pid: process.pid, status: 'done', result, exit: r.status, next, summary, ended: nowIso() });
   out(`worker ${key} (${role} via ${host}) finished: ${result} (exit ${r.status})`);
   out(replyText);
   out(`log: ${log}`);
@@ -627,9 +747,14 @@ function cmdWorker({ pos, opt }) {
 function cmdWait({ pos, opt }) {
   const { dir } = requireRun();
   const limit = Math.max(1, Number(opt.timeout) || 480) * 1000;
-  const startRunning = workerMetas(dir).filter((m) => refreshMeta(m).status === 'running').map((m) => m.key);
+  const all = workerMetas(dir);
+  const startRunning = all.filter((m) => !m.native && refreshMeta(m).status === 'running').map((m) => m.key);
   const keys = pos.length ? pos : startRunning;
-  for (const k of keys) if (!workerMetas(dir).some((m) => m.key === k)) fail(`unknown worker ${k}. List: node "${TEAM_BIN}" workers`);
+  for (const k of keys) {
+    const m = all.find((x) => x.key === k);
+    if (!m) fail(`unknown worker ${k}. List: node "${TEAM_BIN}" workers`);
+    if (m.native) fail(`${k} is a Claude subagent: its reply comes back to you as the Agent result; \`brief\` shows its status.`);
+  }
   if (!keys.length) { out('no running workers'); return; }
   const t0 = Date.now();
   let metas;
@@ -648,14 +773,17 @@ function cmdWait({ pos, opt }) {
 function cmdWorkers() {
   const { dir } = requireRun();
   const metas = workerMetas(dir).map(refreshMeta);
-  if (!metas.length) { out('no CLI workers in this run'); return; }
-  for (const m of metas) out(`${m.key} · ${m.role} via ${m.host} (guard ${m.guard}) · ${m.status}${m.result ? ` ${m.result}` : ''} · ${m.started}${m.ended ? ` → ${m.ended}` : ''}`);
+  if (!metas.length) { out('no workers recorded in this run'); return; }
+  for (const m of metas) {
+    const how = m.native ? `subagent ${m.agentId || '?'}` : `via ${m.host} (guard ${m.guard})`;
+    out(`${m.key} · ${m.role} ${how} · ${m.status}${m.result ? ` ${m.result}` : ''} · ${m.started}${m.ended ? ` → ${m.ended}` : ''}`);
+  }
 }
 function cmdKill({ pos, opt }) {
   const { dir } = requireRun();
   if (!pos.length && !opt.all) fail('Usage: team.mjs kill <key…> | --all');
-  const metas = workerMetas(dir).map(refreshMeta).filter((m) => m.status === 'running' && (opt.all || pos.includes(m.key)));
-  if (!metas.length) { out('nothing running to stop'); return; }
+  const metas = workerMetas(dir).map(refreshMeta).filter((m) => m.status === 'running' && m.pid && (opt.all || pos.includes(m.key)));
+  if (!metas.length) { out('nothing running to stop (Claude subagents: use TaskStop)'); return; }
   for (const m of metas) {
     try { process.kill(-m.pid, 'SIGTERM'); } catch { try { process.kill(m.pid, 'SIGTERM'); } catch { /* gone */ } }
     const { file, ...rest } = m;
@@ -741,7 +869,7 @@ function cmdInstall({ pos, opt }) {
 }
 
 // ---------------------------------------------------------------- lint
-function lintLedger(file, kind, problems) {
+function lintLedger(file, kind, problems, ruleIds = new Set()) {
   if (!file || !exists(file)) return 0;
   const text = readText(file);
   const re = kind === 'rules' ? RULE_HEAD : DEC_HEAD;
@@ -759,6 +887,13 @@ function lintLedger(file, kind, problems) {
     if (kind === 'decisions') {
       const st = e.fields.status || '';
       if (st && !/^(active|unconfirmed-default|superseded-by DEC-[GP]-\d{3})$/.test(st)) problems.push(['error', where, `${id}: bad status "${st}"`]);
+      const badRoles = listField(e.fields.roles).filter((r) => !['all', 'manager', ...ROLES].includes(r));
+      if (badRoles.length) problems.push(['error', where, `${id}: unknown role(s) ${badRoles.join(',')}`]);
+      if ('covered by' in e.fields) {
+        const ids = listField(e.fields['covered by']);
+        if (!ids.length || ids.some((r) => !/^R-[A-Z]+-\d+$/.test(r))) problems.push(['error', where, `${id}: **Covered by:** must list rule ids (R-GIT-1, …)`]);
+        for (const r of ids.filter((x) => /^R-[A-Z]+-\d+$/.test(x) && !ruleIds.has(x))) problems.push(['error', where, `${id}: covered by ${r}, which does not exist`]);
+      }
     }
     if (kind === 'rules') {
       const roles = e.m[2].split(',').map((s) => s.trim());
@@ -781,10 +916,11 @@ function cmdLint({ opt }) {
   const problems = [];
   const counts = {};
   const lp = ledgerPaths(ROOT);
+  const ruleIds = new Set(loadRules().map((e) => e.m?.[1]).filter(Boolean));
   counts.globalRules = lintLedger(lp.globalRules, 'rules', problems);
-  counts.globalDecisions = lintLedger(lp.globalDecisions, 'decisions', problems);
+  counts.globalDecisions = lintLedger(lp.globalDecisions, 'decisions', problems, ruleIds);
   counts.projectRules = lintLedger(lp.projectRules, 'rules', problems);
-  counts.projectDecisions = lintLedger(lp.projectDecisions, 'decisions', problems);
+  counts.projectDecisions = lintLedger(lp.projectDecisions, 'decisions', problems, ruleIds);
   if (!lp.globalRules) problems.push(['warn', 'knowledge', 'knowledge home not found (team.mjs setup --home …)']);
   // plugin files
   const agentsDir = path.join(PLUGIN_ROOT, 'agents');
@@ -838,6 +974,7 @@ function cmdLint({ opt }) {
 const HELP = `team.mjs: state + ledgers for the /team:lead harness, any agent host (project: ${ROOT})
 
 setup [--home <ai-agents-team repo>/knowledge]   remember where the shared RULES/DECISIONS live
+knowledge                                is it loaded here? anything not shared with other machines? (+ commands)
 install claude|gemini|codex|skill|agents-md  wire the team into an agent host (see README)
 playbook [--host claude|gemini|codex|generic] [args]   the manager playbook (entry point on non-Claude hosts)
 init [--force]                           create .team/ in this repo (config, ledgers, runs/)
@@ -846,14 +983,16 @@ start "<task>" [--approval plan|auto|phase] [--host h]   open a run (marks this 
 resume [run-id] [--host h] · end [--status done|cancelled]
 brief [--if-active] [--hook]             compact state of the active run
 brief-template <role>                    skeleton of a self-contained worker brief
-phase <name> <status> [--note] · set next "<…>" · agent <key> <agentId>
+phase <name> <status> [--note] [--next "<…>"] · set next "<…>" · set size S|M|L [--note]
+agent <key> <agentId>                    manual record (Claude Code hooks record subagents themselves)
 worker <role> --brief-file f [--key k] [--host h] [--bg] [--model m]   run a worker as a headless agent CLI
-wait [key…] [--timeout 480] · workers · kill <key…>|--all               follow / stop CLI workers
+wait [key…] [--timeout 480] · workers · kill <key…>|--all               follow / stop workers (wait/kill: CLI only)
 question add --id --agent --q --options --why     (prints ANSWERED if already answered)
 answer <qid> --by user|manager --a "…" [--source "…"]
 approve plan|push|outward|deps|tools|delete --quote "<user's words>" [--match "<cmd part>"]
 approvals                                list approval tokens
 decide --scope project|global --topic t --decision --why --how --source --by user|manager [--supersedes ID]
+       [--roles manager,dev,…] [--covered-by R-GIT-1,…]   (who onboard shows it to; rules that already state it)
 decisions [--grep re] [--scope global|project] [--status active] [--run] [--full]
 lesson add --scope global|project --group G --roles all|dev,qa --rule --why --source
 rules [--role r] [--full]
@@ -861,7 +1000,7 @@ onboard --role <role>                    what a worker reads first (CONTRACT + r
 lint                                     check ledgers, agents, hooks, project config`;
 
 const CMDS = {
-  setup: cmdSetup, init: cmdInit, config: cmdConfig, start: cmdStart, resume: cmdResume, end: cmdEnd, brief: cmdBrief,
+  setup: cmdSetup, knowledge: cmdKnowledge, init: cmdInit, config: cmdConfig, start: cmdStart, resume: cmdResume, end: cmdEnd, brief: cmdBrief,
   'brief-template': cmdBriefTemplate, phase: cmdPhase, set: cmdSet, agent: cmdAgent, question: cmdQuestion,
   answer: cmdAnswer, approve: cmdApprove, approvals: cmdApprovals, decide: cmdDecide, decisions: cmdDecisions,
   lesson: cmdLesson, rules: cmdRules, onboard: cmdOnboard, lint: cmdLint,

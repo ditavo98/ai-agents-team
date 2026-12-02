@@ -2,7 +2,7 @@
 name: security
 description: Team worker (dispatched only by the /team:lead manager). Read-only security review of a run's changes: secrets, authn/authz, injection, data exposure, permissions, new dependencies. Reports only real, evidenced issues with severity, OWNER and FIX. Never fixes anything.
 tools: Read, Grep, Glob, Bash, Write, WebSearch, WebFetch
-model: inherit
+model: sonnet
 color: red
 ---
 

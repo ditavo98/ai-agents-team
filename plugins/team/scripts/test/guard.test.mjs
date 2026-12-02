@@ -210,6 +210,14 @@ test('UserPromptSubmit marks the manager and nudges on corrections', () => {
   assert.match(hook('prompt', { session_id: sid, prompt: 'dừng lại đi' }), /STOP/);
   assert.equal(hook('prompt', { session_id: 'other', prompt: 'sai rồi' }), '');
 });
+test('UserPromptSubmit warns the manager when the shared knowledge is missing', () => {
+  const r = spawnSync('node', [GUARD, 'prompt'], {
+    input: JSON.stringify({ cwd: ROOT, session_id: 'sess-nok', prompt: '/team:lead x' }),
+    env: { ...ENV, TEAM_KNOWLEDGE: path.join(HOME, 'not-mounted') }, encoding: 'utf8',
+  });
+  assert.match(r.stdout, /WARNING: shared knowledge missing .*not-mounted/);
+  assert.doesNotMatch(hook('prompt', { session_id: 'sess-ok', prompt: '/team:lead x' }), /WARNING/);
+});
 test('team.mjs end releases the manager session', () => {
   const sid = 'sess-end';
   hook('prompt', { session_id: sid, prompt: '/team:lead x' });
@@ -224,6 +232,40 @@ test('SubagentStop requires the §R block from team workers', () => {
   assert.equal(hook('subagent-stop', { session_id: 's', agent_type: 'team:dev', stop_hook_active: true, last_assistant_message: 'no block' }), '');
   assert.equal(hook('subagent-stop', { session_id: 's', agent_type: 'Explore', last_assistant_message: 'free text' }), '');
 });
+// ---------------------------------------------------------------- worker bookkeeping by hooks
+const agentPost = (session, subagentType, prompt, toolResponse) => hook('post', {
+  session_id: session, hook_event_name: 'PostToolUse', tool_name: 'Agent',
+  tool_input: { subagent_type: subagentType, description: 'x', prompt }, tool_response: toolResponse,
+});
+test('hooks record Claude subagents: dispatch → running, SubagentStop → STATUS + NEXT in brief', () => {
+  const b = GOOD_BRIEF('reviewer').replace('TASK: do the thing', 'TASK: review the S2 diff') + '\nROLE: reviewer   MODE: review';
+  // real payload shape (Claude Code 2.1): background launch
+  agentPost(MGR, 'team:reviewer', b, { isAsync: true, status: 'async_launched', agentId: 'a21bf9f3bb8d6fcbb' });
+  assert.match(team('brief'), /RUNS: .*reviewer:S2=running id=a21bf9f3bb8d6fcbb/);
+  hook('subagent-stop', { session_id: MGR, agent_id: 'a21bf9f3bb8d6fcbb', agent_type: 'team:reviewer', last_assistant_message: 'STATUS: warn\nOUTPUT: r.md\nSUMMARY: 1 minor\nNEXT: manager reports' });
+  let br = team('brief');
+  assert.match(br, /reviewer:S2=done\(warn\) id=a21bf9f3bb8d6fcbb/);
+  assert.match(br, /last reply reviewer:S2 \(warn\) says: manager reports/);
+  // same key again gets a suffix; a synchronous result is recorded at once
+  agentPost(MGR, 'team:reviewer', b, { status: 'completed', agentId: 'agent-rv-2', content: [{ type: 'text', text: 'done\n\nSTATUS: ok\nOUTPUT: -\nSUMMARY: ok\nNEXT: end the run' }] });
+  assert.match(team('brief'), /reviewer:S2#2=done\(ok\) id=agent-rv-2/);
+  // SubagentStop before any dispatch record: key from the brief in the subagent transcript
+  const tp = path.join(HOME, 'agent-dev-9.jsonl');
+  fs.writeFileSync(tp, JSON.stringify({ type: 'user', message: { role: 'user', content: 'TASK: implement it\nINPUTS: RUN/PLAN.md#S3\nLIMITS: x' } }) + '\n');
+  hook('subagent-stop', { session_id: MGR, agent_id: 'agent-dev-9', agent_type: 'team:dev', agent_transcript_path: tp, last_assistant_message: 'STATUS: fail\nNEXT: reviewer diagnose' });
+  br = team('brief');
+  assert.match(br, /dev:S3=done\(fail\) id=agent-dev-9/);
+  // other sessions and non-team agents are not recorded
+  agentPost(PLAIN, 'team:qa', GOOD_BRIEF('qa'), { agentId: 'agent-plain' });
+  agentPost(MGR, 'Explore', 'look', { agentId: 'agent-explore' });
+  assert.doesNotMatch(team('brief'), /agent-plain|agent-explore/);
+  // wait/kill are for CLI workers only
+  const w = spawnSync('node', [TEAM, 'wait', 'dev:S3'], { cwd: ROOT, env: ENV, encoding: 'utf8' });
+  assert.notEqual(w.status, 0); assert.match(w.stderr, /Claude subagent/);
+  assert.match(team('kill', '--all'), /nothing running/);
+  assert.match(team('workers'), /dev:S3 · dev subagent agent-dev-9 · done fail/);
+});
+
 test('guard fails open on garbage input', () => {
   const r = spawnSync('node', [GUARD, 'pre'], { input: 'not json', env: ENV, encoding: 'utf8' });
   assert.equal(r.status, 0);

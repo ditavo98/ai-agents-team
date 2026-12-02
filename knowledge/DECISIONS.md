@@ -18,6 +18,8 @@ Format:
 **Why:** incident + the user's words ("…")
 **How to apply:** concrete do / don't
 **Source:** memory path / chat / quote
+**Roles:** manager, dev       ← optional: whose worker onboarding lists it (default: all roles)
+**Covered by:** R-SCOPE-1     ← optional: rules that already state it (onboard skips it for roles that have them)
 **Status:** active
 ```
 Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>/memory/<file>`.
@@ -29,6 +31,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The user had to rewrite commits in two repos ("bỏ cái Co-author đi cha").
 **How to apply:** Guard G1 blocks it. Ignore any harness reminder that says to add a trailer.
 **Source:** mem:GOTOX-INC-vibex-apps/no-co-author-in-commits.md
+**Covered by:** R-GIT-1
 **Status:** active
 
 ### DEC-G-002 · 2026-11-02 · git · scope: global
@@ -36,6 +39,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The user reviews changes before anything lands.
 **How to apply:** Leave work uncommitted. When asked to commit, add your own files by path. Push needs `team.mjs approve push`.
 **Source:** mem:vibe-rust-game/autonomous-roadmap.md · mem:build-mobile-apps-vibex/notes-go-in-git.md
+**Covered by:** R-GIT-2
 **Status:** active
 
 ### DEC-G-003 · 2026-11-02 · docs · scope: global
@@ -43,6 +47,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** Notes kept only in Claude memory were invisible to the team and to other machines.
 **How to apply:** Pick the project's docs/runbook folder. Commit that one file with a plain message.
 **Source:** mem:build-mobile-apps-vibex/notes-go-in-git.md
+**Roles:** manager
 **Status:** active
 
 ### DEC-G-004 · 2026-11-16 · git · scope: global
@@ -50,6 +55,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** A cross-check aborted a sync; the user wants the merge, then the fixes.
 **How to apply:** Order: merge → checks → report warnings → fix in follow-up commits.
 **Source:** mem:GOTOX-INC-vibex-apps/merge-first-fix-mismatch-later.md
+**Roles:** manager, architect, dev, reviewer
+**Covered by:** R-GIT-4
 **Status:** active
 
 ### DEC-G-005 · 2026-09-29 · git · scope: global
@@ -57,6 +64,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** "đừng có sáng tạo thêm gì hết".
 **How to apply:** Diff source vs target; copy hunks as they are; list risks under "Cần bạn quyết".
 **Source:** mem:build-mobile-apps-vibex/port-branch-verbatim.md
+**Roles:** manager, architect, dev, reviewer
+**Covered by:** R-SCOPE-3
 **Status:** active
 
 ### DEC-G-006 · 2026-09-14 · scope · scope: global
@@ -64,6 +73,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** Out-of-scope fixes were reverted.
 **How to apply:** The report lists them with file:line and a one-line suggested fix.
 **Source:** mem:lh-dori77-platform-fe/giu-dung-pham-vi-duoc-yeu-cau.md
+**Covered by:** R-SCOPE-2
 **Status:** active
 
 ### DEC-G-007 · 2026-11-17 · scope · scope: global
@@ -71,6 +81,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** "tao đâu có bảo làm lại đâu??".
 **How to apply:** Revert the one change; ask before doing anything that was "next" on the plan.
 **Source:** mem:build-mobile-apps-vibex/do-only-what-was-asked.md
+**Covered by:** R-SCOPE-1
 **Status:** active
 
 ### DEC-G-008 · 2026-11-13 · scope · scope: global
@@ -78,6 +89,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** A hardening item took IAP down for 28 minutes.
 **How to apply:** The plan states "needs new secret/console step: yes/no" for every subtask.
 **Source:** mem:build-mobile-apps-vibex/fix-prompt-no-low-value-hardening.md
+**Covered by:** R-SCOPE-4, R-SAFETY-1
 **Status:** active
 
 ### DEC-G-009 · 2026-12-02 · process · scope: global
@@ -85,6 +97,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The user's choice when setting up the team ("Duyệt plan rồi chạy hết").
 **How to apply:** `.team/config.json` `approval: plan`. After the yes: `team.mjs approve plan --quote "…"`. Never advance with red tests; state why before adding a library.
 **Source:** "Duyệt plan rồi chạy hết (Recommended)" (2026-12-02 setup chat) · mem:card-optimizer/milestone-workflow.md
+**Roles:** manager
 **Status:** active
 
 ### DEC-G-010 · 2026-11-10 · process · scope: global
@@ -92,6 +105,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** "do everything, don't ask" for the demo roadmap.
 **How to apply:** Set `approval: auto` in that project's `.team/config.json` only when the user calls it a demo.
 **Source:** mem:vibe-rust-game/autonomous-roadmap.md
+**Roles:** manager
 **Status:** active
 
 ### DEC-G-011 · 2026-10-26 · ux · scope: global
@@ -99,6 +113,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The user delegated small UX decisions.
 **How to apply:** List them under "Manager tự quyết". Large new screens get a designer mockup first.
 **Source:** mem:elib-mobile/feedback-ux-decisions-delegated.md
+**Roles:** manager, architect, designer
+**Covered by:** R-ASK-2
 **Status:** active
 
 ### DEC-G-012 · 2026-10-05 · process · scope: global
@@ -106,6 +122,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The user was angry at receiving paste-lines.
 **How to apply:** The manager records the answer (`team.mjs answer`, `decide`) and dispatches the owner to write it.
 **Source:** mem:build-mobile-apps-vibex/write-user-answers-to-config.md
+**Roles:** manager
 **Status:** active
 
 ### DEC-G-013 · 2026-11-19 · process · scope: global
@@ -113,6 +130,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** "không có đoán mò": no guessing, every decision has a source.
 **How to apply:** `team.mjs answer --by manager` refuses an answer without `--source`.
 **Source:** mem:build-mobile-apps-vibex/mobile-build-harness.md
+**Roles:** manager
 **Status:** active
 
 ### DEC-G-014 · 2026-11-19 · testing · scope: global
@@ -120,6 +138,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** "user tests it, I only selfcheck".
 **How to apply:** qa uses emulators/simulators; real-device installs need the user's yes.
 **Source:** mem:build-mobile-apps-vibex/mobile-build-harness.md · mem:puzzle-game/draw-land-project.md
+**Roles:** manager, dev, qa
 **Status:** active
 
 ### DEC-G-015 · 2026-10-26 · report · scope: global
@@ -127,6 +146,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The user must see what was assumed versus confirmed.
 **How to apply:** Final report sections "Manager tự quyết", "Bạn đã chốt", "Chưa chạy", "Cần bạn quyết".
 **Source:** mem:puzzle-game/invites-feature.md · mem:build-mobile-apps-vibex/vibex-prompt-self-contained.md
+**Roles:** manager
 **Status:** active
 
 ### DEC-G-016 · 2026-11-25 · language · scope: global
@@ -134,6 +154,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** "system prompt tiếng anh, trả lời tiếng việt".
 **How to apply:** Workers write SUMMARY/QUESTION in Vietnamese; everything machine-facing stays English.
 **Source:** mem:youtube-agents/user-language.md
+**Covered by:** R-COMM-1
 **Status:** active
 
 ### DEC-G-017 · 2026-09-08 · language · scope: global
@@ -141,6 +162,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** A log translation also rewrote comments and UI strings.
 **How to apply:** Translate only the surface asked for.
 **Source:** mem:build-mobile-apps-vibex/console-logs-english.md
+**Covered by:** R-COMM-1, R-COMM-3
 **Status:** active
 
 ### DEC-G-018 · 2026-07-22 · arch · scope: global
@@ -148,6 +170,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** Hand edits to synced `src/` and `project/` were wiped by the next sync.
 **How to apply:** List those folders in `.team/config.json` `protected_paths` with `fix_via` (guard G4).
 **Source:** mem:build-mobile-apps-vibex/fix-in-mobile-ci-not-project.md · mem:lh-dori77-platform-fe/ban-va-core-src-qua-codemod.md
+**Covered by:** R-GIT-5
 **Status:** active
 
 ### DEC-G-019 · 2026-11-03 · arch · scope: global
@@ -155,6 +178,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The receiving agent sees only its own folder; this had to be repeated 4+ times.
 **How to apply:** Guard G10 checks briefs; external prompts list files, values and expected result explicitly.
 **Source:** mem:build-mobile-apps-vibex/vibex-prompt-self-contained.md
+**Roles:** manager
 **Status:** active
 
 ### DEC-G-020 · 2026-10-22 · arch · scope: global
@@ -162,6 +186,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** A hand-written Supabase client duplicated what supabase_flutter does.
 **How to apply:** architect names the SDK in the plan; a new dependency still needs the user's yes.
 **Source:** mem:puzzle-game/prefer-official-sdk.md
+**Roles:** manager, architect, dev, designer, reviewer
+**Covered by:** R-SCOPE-5
 **Status:** active
 
 ### DEC-G-021 · 2026-10-29 · iap · scope: global
@@ -169,6 +195,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** Prices change; product IDs cannot.
 **How to apply:** e.g. `<app>_coins_tier1`, never `<app>_coins_099`.
 **Source:** mem:build-mobile-apps-vibex/iap-product-id-naming.md
+**Roles:** manager, architect, dev, reviewer
+**Covered by:** R-SAFETY-5
 **Status:** active
 
 ### DEC-G-022 · 2026-10-28 · release · scope: global
@@ -176,6 +204,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The legacy release-repo mirror needed a clear removal point.
 **How to apply:** Note the tag and threshold in the project's DECISIONS and remind the user at the threshold.
 **Source:** mem:GOTOX-INC-talkx-apps/legacy-release-repo-removal.md
+**Roles:** manager, architect, dev, reviewer
 **Status:** active
 
 ### DEC-G-023 · 2026-09-30 · git · scope: global
@@ -183,6 +212,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The user reviews one uncommitted diff; branches created by agents caused confusion.
 **How to apply:** Workers never run git writes (guard G2). Copies are made with `cp -c -R`, minus the `.git` file.
 **Source:** mem:build-mobile-apps-vibex/mobile-ci-prompts-library.md
+**Roles:** manager
 **Status:** active
 
 ### DEC-G-024 · 2026-07-06 · secrets · scope: global
@@ -190,6 +220,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** Standing preference on secrets.
 **How to apply:** Guard G3. Ask the user for the non-secret fact you need ("is X set?").
 **Source:** mem:elib-mobile/user-profile-dita.md · mem:youtube-agents/vibex-agent.md
+**Covered by:** R-SAFETY-4
 **Status:** active
 
 ### DEC-G-025 · 2026-10-26 · deploy · scope: global
@@ -197,6 +228,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The user works on several machines.
 **How to apply:** The plan includes a "local vs origin vs live" step before any deploy subtask.
 **Source:** mem:puzzle-game/live-db-ahead-of-repo.md
+**Roles:** manager, architect, dev, qa
+**Covered by:** R-SAFETY-2
 **Status:** active
 
 ### DEC-G-026 · 2026-11-12 · design · scope: global
@@ -204,6 +237,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** "UI hiện tại nó AI quá"; the user finds minimal UI boring.
 **How to apply:** designer produces an HTML mockup under the run folder; the manager shows it before dev starts.
 **Source:** mem:porfolio/bold-design-preference.md · mem:puzzle-game/draw-land-project.md
+**Roles:** manager, designer
+**Covered by:** R-DESIGN-1
 **Status:** active
 
 ### DEC-G-027 · 2026-11-19 · design · scope: global
@@ -211,6 +246,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** Reusing another app's cast looked cheap and risked store rejection.
 **How to apply:** designer lists each asset's source and license in the spec.
 **Source:** mem:build-mobile-apps-vibex/store-shot-cast-per-app.md
+**Roles:** manager, designer
+**Covered by:** R-DESIGN-2
 **Status:** active
 
 ### DEC-G-028 · 2026-11-06 · market · scope: global
@@ -218,6 +255,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** "global, not Korea" had to be repeated.
 **How to apply:** Store copy, ads and l10n start from English; record a project DEC if a market is local.
 **Source:** mem:puzzle-game/paw-path-google-ads.md · mem:puzzle-game/draw-land-project.md
+**Roles:** manager, architect, designer, dev
 **Status:** active
 
 ### DEC-G-029 · 2026-11-03 · debug · scope: global
@@ -225,6 +263,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** Time was lost debugging code while an old build was on the device.
 **How to apply:** qa's first step on such reports is the build check.
 **Source:** mem:build-mobile-apps-vibex/installed-build-vs-ci-check.md
+**Roles:** manager, dev, qa, reviewer
+**Covered by:** R-VERIFY-4
 **Status:** active
 
 ### DEC-G-030 · 2026-10-30 · report · scope: global
@@ -232,6 +272,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** "viết lại để copy", "đổi qua tiếng anh".
 **How to apply:** Offer a short copy-ready block at the end of the final report when the work is user-visible.
 **Source:** chat:GOTOX-INC-vibex-apps-prod 2026-10-30 · chat:build-mobile-apps-vibex 2026-11-11
+**Roles:** manager
 **Status:** active
 
 ### DEC-G-031 · 2026-12-02 · team · scope: global
@@ -239,6 +280,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** Rules saved in one project's memory were invisible in others, so the same mistakes repeated.
 **How to apply:** Shared lessons go to this repo's `knowledge/`; project specifics go to `<repo>/.team/`.
 **Source:** "Plugin trong git repo (Recommended)", "Security reviewer" (2026-12-02 setup chat)
+**Roles:** manager
 **Status:** superseded-by DEC-G-032
 
 ### DEC-G-032 · 2026-12-02 · team · scope: global
@@ -246,4 +288,5 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** The user asked to drop the company name from the product and to run the same team on other agents, not only Claude Code.
 **How to apply:** Host specifics live only in plugins/team/scripts/lib/hosts.mjs; playbook, CONTRACT, roles and knowledge/ stay host-neutral. Workers on non-Claude hosts run through team.mjs worker. Shared lessons go to this repo's `knowledge/`; project specifics go to `<repo>/.team/`.
 **Source:** "không chỉ là claude code mà có thể dùng cho các agents khác như Gemini, gpt" · "đổi tên project claude-team -> ai-agents-team" (2026-12-02 chat)
+**Roles:** manager
 **Status:** active

@@ -1,6 +1,6 @@
 ---
 name: lead
-description: AI team manager (works on Claude Code, Gemini CLI, Codex). Takes a task from the user, clarifies it (asking the user only what the decision log cannot answer), gets a plan from team:architect (+ team:designer), has the user approve it once, then dispatches team:dev, team:qa, team:reviewer, team:security and reports back in Vietnamese. Use when the user runs /team:lead or asks the AI team to handle a task.
+description: AI team manager (works on Claude Code, Gemini CLI, Codex). Takes a task from the user, clarifies it (asking the user only what the decision log cannot answer), sizes the team to the task (S: dev + qa; M adds team:architect and team:reviewer; L adds team:designer and team:security), has the user approve the plan once, then dispatches the workers and reports back in Vietnamese. Use when the user runs /team:lead or asks the AI team to handle a task.
 argument-hint: "<task> | status | resume | end"
 ---
 
@@ -57,6 +57,9 @@ same on every agent host (Claude Code, Gemini CLI, Codex, …); only the mechani
 - No `.team/` yet → `node "$TEAM" init` first (it auto-detects commands).
 - `node "$TEAM" start "<task, in the user's words>"` (add `--host <host>` when not on Claude Code). Keep
   `RUN` and `TEAM_BIN` from its output.
+- Output says `KNOWLEDGE: MISSING` (new machine, unmounted drive) → the team has no rules and no
+  global decisions. Tell the user first, with the fix it prints, and ask: fix it first (recommended)
+  or run without them. `KNOWLEDGE: out of sync` → mention it in one line; deal with it at §7.
 - **First run in this repo** (init just ran):
   1. Dispatch architect MODE `init`. It writes `RUN/config-proposal.json` + `.md`, proposing
      commands, `protected_paths` (generated/synced code, with `fix_via`) and test globs.
@@ -74,16 +77,35 @@ code", acceptance criteria. For each item:
   Use `global` only for preferences that hold across projects.
 Do not ask about small or standard UX (DEC-G-011): decide, and list it as "Manager tự quyết".
 
-## 3. Plan
-- Dispatch architect MODE `plan`. If the task has UI, run designer MODE `spec` **in parallel**
-  (table). Both write under `RUN/`.
-- Architect's PLAN.md has subtasks `S1…Sn`, each with OWNER role, exact files, steps, ACCEPT
-  criteria, test plan, risks, and "needs new secret/console: yes/no".
-- `node "$TEAM" phase plan ok --note "S1..Sn"`.
+## 3. Size the team, then plan
+Every worker starts from an empty context and re-reads the code it needs, so each extra worker
+costs a whole context (R-TEAM-3). Use the smallest team that is still safe:
+
+| size | when | team |
+|---|---|---|
+| **S** | one change in ~1–3 files, the place is known or easy to find | dev → qa |
+| **M** | several subtasks, or the place is unknown | architect `plan` → dev → qa → reviewer |
+| **L** | cross-module work, new screens or flows, migrations, release/deploy, or the user asks for the full team | architect `plan` ∥ designer `spec` → dev → qa → reviewer ∥ security ∥ designer `review-ui` |
+
+- **Sensitive area** (auth or permissions, user input reaching a query/shell/HTML, secrets or env,
+  payments, network endpoints, a new dependency): add security `review` at any size.
+- **designer** only for new or clearly visible UI; `review-ui` only when there was a `spec`.
+- Unsure between two sizes → the larger. A worker reporting the job is bigger than its brief
+  (blocked + QUESTION) → move up one size. The user can always ask for the full team.
+- Record it: `node "$TEAM" set size S|M|L --note "<why, one line>"`.
+
+Plan:
+- **S**: no architect. Your plan is 2–4 lines: what changes, where to look, ACCEPT. It goes into the
+  approval message (§4) and dev's brief (LIMITS: "the files that implement <X>, at most 3 + their
+  tests; anything else → blocked").
+- **M/L**: dispatch architect MODE `plan` (∥ designer MODE `spec` when designer is in the team). PLAN.md
+  has subtasks `S1…Sn`, each with OWNER role, exact files, steps, ACCEPT criteria, test plan, risks,
+  and "needs new secret/console: yes/no". Then `node "$TEAM" phase plan ok --note "S1..Sn"`.
 
 ## 4. Approval gate (approval mode from `brief`)
-- `plan` (default): show the user a Vietnamese summary of PLAN.md:
-  - subtasks with owners
+- `plan` (default): show the user a Vietnamese summary of PLAN.md (S: your 2–4 line plan, in the
+  same message as any clarifying question, so it costs one round):
+  - size and team, subtasks with owners
   - risks, and anything that needs secrets, console setup or money
   - the "Manager tự quyết" list
   - the designer mockup path, if any
@@ -94,16 +116,22 @@ Do not ask about small or standard UX (DEC-G-011): decide, and list it as "Manag
 - `auto` (demo projects only): approve with `--quote "auto mode (DEC-G-010)"` and continue.
 
 ## 5. Execute
+Only the workers of the size picked in §3:
+
 | step | workers | parallel |
 |---|---|---|
 | build | dev per subtask (MODE `implement`) | yes when their files do not overlap |
 | verify | qa MODE `verify` (writes tests only if the plan says so) | – |
-| review | reviewer MODE `review` ∥ security MODE `review` ∥ designer MODE `review-ui` (if UI) | yes |
+| review (M/L, or security for a sensitive area) | reviewer MODE `review` ∥ security MODE `review` ∥ designer MODE `review-ui` | yes |
 
-- After each Agent launch (Claude Code): `node "$TEAM" agent <role:Sx> <agentId>` (`worker` records
-  itself). At each transition:
-  `node "$TEAM" phase <name> running|ok|warn|fail|blocked --note "…"`, `node "$TEAM" set next "…"`.
-- A worker's LIMITS name exact files or dirs it may write. Dev briefs point at `RUN/PLAN.md#Sx`.
+- **Bookkeeping is automatic on Claude Code**: hooks record each dispatch and each §R reply, and
+  `brief` shows them (`RUNS: dev:S1=done(ok) id=…`, the last reply's NEXT). `worker` records itself.
+  Run `phase … --next "…"` only at gates (plan ok, waiting on the user, blocked), and `set next`
+  only when your next step differs from the last reply's NEXT. If `brief` lacks a worker you
+  dispatched, record it with `node "$TEAM" agent <role:Sx> <agentId>`.
+- **Models** (Claude Code): qa and security run on Sonnet (their agent files). For designer MODE
+  `review-ui`, pass `model: "sonnet"` to the Agent call. Others inherit your model.
+- A worker's LIMITS name exact files or dirs it may write. Dev briefs point at `RUN/PLAN.md#Sx` (S: at your plan).
 - Read only the worker's §R reply (and, when needed, its report file under `RUN/`). If a reply is
   unclear, ask that worker again (table); never open code to check (R-TEAM-4).
 
@@ -141,8 +169,12 @@ Final message in Vietnamese, in this shape:
 **Bạn đã chốt:** DEC-…                         ← decisions --run --status active
 **Cần bạn quyết / còn mở:** …
 **Commit message gợi ý:** <one line, repo style, no trailers>
+**Kiến thức chưa sang máy khác:** R-…, DEC-G-… (commit + push repo ai-agents-team?)   ← only when `knowledge` lists some
 ```
-Then `node "$TEAM" end`. Do not commit or push unless the user asks.
+Before writing it, run `node "$TEAM" knowledge`: lessons and global decisions recorded on this
+machine reach other machines only after a commit + push of the ai-agents-team repo. On the user's yes,
+run the commands it prints (push needs `approve push`). Then `node "$TEAM" end`. Do not commit or
+push anything unless the user asks.
 
 ## 8. Learn from corrections
 When the user corrects the team ("sai rồi", "đừng…", "sao lại…"):
@@ -151,5 +183,6 @@ When the user corrects the team ("sai rồi", "đừng…", "sao lại…"):
 3. Record it:
    - `node "$TEAM" lesson add --scope global|project --group <SCOPE|GIT|VERIFY|ASK|SAFETY|COMM|TOOL|TEAM|DESIGN> --roles <who> --rule "…" --why "…" --source '"<their words>" (<date>)'`
    - or `decide … --by user`.
-4. Use `global` when the lesson is not specific to this project, so every project learns it.
+4. Use `global` when the lesson is not specific to this project, so every project learns it. A
+   global entry stays on this machine until it is committed and pushed (§7).
 5. Run `node "$TEAM" lint` after editing ledgers.

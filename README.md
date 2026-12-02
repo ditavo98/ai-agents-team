@@ -77,6 +77,19 @@ node "$REPO/plugins/team/scripts/team.mjs" install gemini                       
 ```
 `knowledge/` được đọc trực tiếp từ repo (qua `setup --home`), nên luật và quyết định mới có hiệu lực ngay trên mọi agent.
 
+### Dùng trên nhiều máy
+Nội dung luật và quyết định nằm trong `knowledge/` của repo này. Dòng `Source: mem:…` chỉ ghi bài học được rút từ đâu,
+code không đọc nó, nên máy khác không cần memory của máy này. Hai điều cần nhớ:
+- **Máy mới phải `git clone` + `setup --home`.** Nếu quên, hoặc ổ chứa repo chưa được mount, manager được cảnh báo
+  ngay khi gõ `/team:lead` (và trong `start`/`brief`); worker trả `STATUS: warn`. Đội không còn âm thầm chạy mà
+  không có luật.
+- **Bài học mới chỉ ở máy vừa ghi** cho đến khi commit + push repo này, rồi `git pull` ở máy kia. Đội không tự commit,
+  nhưng `brief` và `end` báo khi có luật hoặc quyết định chưa commit, chưa push, hoặc chưa pull. Cuối mỗi run, manager
+  hỏi bạn có commit + push không.
+```bash
+node "$REPO/plugins/team/scripts/team.mjs" knowledge   # đang đọc từ đâu, còn gì chưa sang máy khác, lệnh để đẩy lên
+```
+
 ## Dùng
 ```
 /team:lead thêm nút đăng xuất vào header        # task mới (Codex: /prompts:team-lead …)
@@ -87,8 +100,12 @@ node "$REPO/plugins/team/scripts/team.mjs" install gemini                       
 Luồng chạy:
 1. **Lần đầu trong repo:** manager tạo `.team/`, architect đề xuất config (lệnh test/build, thư mục generated/synced cần bảo vệ), bạn xác nhận.
 2. **Làm rõ:** manager tra sổ quyết định trước, chỉ hỏi bạn điều chưa có (tối đa 4 câu/lần).
-3. **Plan:** architect lên plan (song song với designer nếu có UI).
-4. **Bạn duyệt 1 lần** ("chạy đi"), sau đó đội chạy đến cuối: dev → qa → reviewer ∥ security (∥ designer soát UI).
+3. **Chọn cỡ đội** (mỗi worker là một context mới, đọc lại code từ đầu, nên càng ít worker càng ít token):
+   - **S** (1 thay đổi, ~1–3 file): dev → qa. Manager tự viết plan 2–4 dòng, không gọi architect.
+   - **M** (nhiều subtask hoặc chưa biết sửa ở đâu): architect → dev → qa → reviewer.
+   - **L** (nhiều module, màn hình mới, migration, release): cả đội.
+   - Đụng auth, input, secret, thanh toán, endpoint hoặc thêm thư viện thì thêm security, bất kể cỡ nào. Bạn luôn có thể yêu cầu chạy cả đội.
+4. **Bạn duyệt 1 lần** ("chạy đi"), sau đó đội chạy đến cuối theo cỡ đã chọn.
 5. **Dừng giữa chừng** chỉ khi gặp việc bắt buộc hỏi: push, deploy, xoá dữ liệu, cài lib, secret, đổi schema, 2 hướng ngang nhau.
 6. **Báo cáo tiếng Việt:** file đã đổi (chưa commit), test pass/fail/chưa chạy, "Manager tự quyết", "Bạn đã chốt", commit message gợi ý.
 
@@ -109,6 +126,14 @@ team.mjs workers                                                           # dan
 team.mjs kill <key> | --all                                                # dừng
 ```
 Mỗi worker để lại `RUN/workers/<key>.{brief.md,log,reply.md}`.
+
+Trên Claude Code, hook tự ghi trạng thái từng subagent vào `RUN/workers/<key>.json` (lúc giao việc và lúc nó trả
+khối §R), nên manager không tốn thêm lượt nào để ghi sổ; `team.mjs brief` hiện `RUNS: dev:S1=done(ok) id=…` và NEXT
+của câu trả lời gần nhất. Worker chạy bằng `claude -p` chỉ được nạp tool của vai (`--tools`), không nạp MCP server
+hay skill của máy (`--strict-mcp-config --disable-slash-commands`); hook guard vẫn chạy.
+
+**Model:** qa và security chạy Sonnet (`model: sonnet` trong file agent); designer khi soát UI được giao với
+`model: "sonnet"`; architect, dev, reviewer dùng model của manager.
 
 ## Lint rules chạy bằng máy (`plugins/team/scripts/guard.mjs`)
 Chỉ có tác dụng trong session manager và với các worker, **riêng G1 áp cho mọi session**. Chạy trên Claude Code và
@@ -138,10 +163,14 @@ Token duyệt chỉ do manager ghi **sau khi bạn đồng ý**, kèm nguyên v�
   ```bash
   team.mjs decide --scope project --topic ux --decision "…" --why "…" --how "…" --source '"lời bạn"' --by user
   team.mjs lesson add --scope global --group SCOPE --roles dev --rule "…" --why "…" --source '"lời bạn" (ngày)'
+  team.mjs decide … --roles manager,dev --covered-by R-SCOPE-1   # tuỳ chọn: ai cần đọc, luật nào đã nói điều này
   team.mjs decisions --grep logout      # tra trước khi hỏi
   team.mjs lint                         # kiểm format, id trùng, secret
   ```
 - Khi bạn sửa lưng đội ("sai rồi", "đừng…"), manager đề xuất ghi 1 luật hoặc quyết định mới. Dự án nào, agent nào cũng học được.
+- `team.mjs onboard --role <vai>` (việc đầu tiên của mỗi worker) không in gì hai lần: luật mà CONTRACT đã nêu
+  (có ghi id) thì không lặp lại; quyết định chỉ in cho vai trong `**Roles:**`, và bỏ qua khi luật ghi ở
+  `**Covered by:**` đã áp cho vai đó. Hai trường này tuỳ chọn; thiếu thì quyết định in cho mọi vai.
 
 ## Cấu hình dự án: `.team/config.json`
 ```json
@@ -160,7 +189,7 @@ State theo máy (session manager, token, đường dẫn knowledge) nằm ở `~
 
 ## Phát triển
 ```bash
-npm test                 # 43 test: guard G1–G10, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
+npm test                 # 49 test: guard G1–G10, hook ghi trạng thái worker, đồng bộ knowledge, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
 npm run lint             # team.mjs lint (ledgers, agents, hooks)
 claude plugin validate plugins/team
 ```

@@ -49,6 +49,23 @@ export function knowledgeDir() {
   return null;
 }
 
+/**
+ * Is the shared knowledge loadable on this machine? Without it the team silently runs with no rules
+ * and no global decisions, so every entry point warns. { ok, dir, problem }
+ */
+export function knowledgeHome() {
+  const dir = knowledgeDir();
+  if (dir && exists(path.join(dir, 'RULES.md'))) return { ok: true, dir, problem: null };
+  const saved = loadHome().knowledge;
+  const problem = dir ? `${dir} has no RULES.md (drive not mounted, or the repo moved?)`
+    : saved ? `saved path ${saved} not found (drive not mounted, or the repo moved?)`
+      : 'no knowledge home set on this machine';
+  return { ok: false, dir, problem };
+}
+export function knowledgeFix(teamBin) {
+  return `git clone the ai-agents-team repo (or mount it), then: node "${teamBin}" setup --home <repo>/knowledge`;
+}
+
 /** Project root = nearest ancestor with .team/, else nearest with .git, else start. */
 export function findProjectRoot(start) {
   const begin = path.resolve(start || process.cwd());
@@ -126,6 +143,73 @@ export function currentRunId(root) {
 export function runDir(root, id) { return path.join(teamDir(root), 'runs', id); }
 export function loadStatus(root, id) { return readJSON(path.join(runDir(root, id), 'status.json'), null); }
 export function saveStatus(root, id, st) { writeJSON(path.join(runDir(root, id), 'status.json'), st); }
+
+/** Folder of the active (not ended) run in this project, or null. */
+export function activeRunDir(root) {
+  if (!root || !hasTeam(root)) return null;
+  const id = currentRunId(root);
+  const st = id ? loadStatus(root, id) : null;
+  return st && !st.ended ? runDir(root, id) : null;
+}
+
+// ---------- worker records: RUN/workers/<key>.json ----------
+// One file per worker, written by `team.mjs worker` (CLI workers) or by the hooks (Claude subagents:
+// PostToolUse on Agent = started, SubagentStop = its §R reply). One file each, so parallel workers never race.
+export const workersDir = (dir) => path.join(dir, 'workers');
+export const keySlug = (k) => String(k).replace(/[^\w.-]+/g, '-');
+export function workerMetas(dir) {
+  const wd = workersDir(dir);
+  let names = [];
+  try { names = fs.readdirSync(wd).filter((n) => n.endsWith('.json')).sort(); } catch { return []; }
+  return names.map((n) => ({ file: path.join(wd, n), ...readJSON(path.join(wd, n), {}) })).filter((m) => m.key);
+}
+/** The §R block: from the last "STATUS: …" line to the end. */
+export function extractReply(text) {
+  const lines = String(text || '').split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^\s*STATUS:\s*(ok|warn|fail|blocked)\b/.test(lines[i])) return lines.slice(i).join('\n').replace(/\n?```\s*$/, '').trim();
+  }
+  return null;
+}
+/** STATUS, NEXT and SUMMARY of a §R block. */
+export function replyFields(reply) {
+  const r = String(reply || '');
+  const field = (k) => (new RegExp(`^\\s*${k}:\\s*(.*)$`, 'm').exec(r)?.[1] || '').trim().slice(0, 200);
+  return { status: /^\s*STATUS:\s*(ok|warn|fail|blocked)\b/m.exec(r)?.[1] || null, next: field('NEXT'), summary: field('SUMMARY') };
+}
+/** Readable key for a dispatched worker: role + subtask (S2) or MODE, e.g. dev:S2, reviewer:review. */
+export function workerKeyBase(role, brief) {
+  const text = String(brief || '');
+  const where = text.split('\n').filter((l) => /^(TASK|INPUTS):/.test(l)).join(' ');
+  const sub = /(?:^|[^\w])(S\d+)\b/.exec(where)?.[1];
+  const mode = /\bMODE:\s*([a-z][\w-]*)/.exec(text)?.[1];
+  return `${role}:${sub || mode || 'run'}`;
+}
+/** Record a Claude subagent as started (idempotent per agentId). Returns its record. */
+export function recordWorkerStart(dir, { role, brief, agentId, host = 'claude' }) {
+  const metas = workerMetas(dir);
+  const known = agentId && metas.find((m) => m.agentId === agentId);
+  if (known) return known;
+  const wd = workersDir(dir);
+  fs.mkdirSync(wd, { recursive: true });
+  const base = workerKeyBase(role, brief);
+  for (let n = 1; n < 100; n++) {
+    const key = n === 1 ? base : `${base}#${n}`;
+    const file = path.join(wd, `${keySlug(key)}.json`);
+    const meta = { key, role, host, native: true, agentId: agentId || null, started: nowIso(), status: 'running' };
+    try {
+      fs.writeFileSync(file, JSON.stringify(meta, null, 2) + '\n', { flag: 'wx' }); // exclusive: parallel dispatches never clobber
+      return { file, ...meta };
+    } catch (e) { if (e.code !== 'EEXIST') throw e; }
+  }
+  return null;
+}
+/** Record a worker's final reply (its §R block, or no-reply). */
+export function recordWorkerReply(meta, text) {
+  const f = replyFields(extractReply(text));
+  const { file, ...rest } = meta;
+  writeJSON(file, { ...rest, status: 'done', result: f.status || 'no-reply', next: f.next, summary: f.summary, ended: nowIso() });
+}
 
 // ---------- globs ----------
 /** Minimal glob → RegExp: **, *, ?, {a,b}. Matched against POSIX relative paths. */

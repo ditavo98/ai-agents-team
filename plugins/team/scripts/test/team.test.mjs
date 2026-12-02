@@ -97,13 +97,90 @@ test('lint catches a broken ledger entry', () => {
   assert.match(ok('lint'), /0 error/);
 });
 
-test('onboard prints contract, role rules, config and decisions', () => {
+test('onboard prints contract, role rules, config and only the decisions that role needs', () => {
   const o = ok('onboard', '--role', 'qa');
   assert.match(o, /# CONTRACT/);
-  assert.match(o, /R-VERIFY-3/);
+  assert.match(o, /^- R-VERIFY-3:/m);
   assert.doesNotMatch(o, /R-DESIGN-1/);
   assert.match(o, /commands: .*test=`npm test`/);
-  assert.match(o, /DEC-G-001/);
+  // a rule the CONTRACT cites by id is stated there, not listed again
+  assert.match(o, /R-TEAM-3/);
+  assert.doesNotMatch(o, /^- R-TEAM-3:/m);
+  // decisions restating a rule in force (DEC-G-001 ~ R-GIT-1) or meant for other roles (DEC-G-026) are skipped
+  assert.doesNotMatch(o, /DEC-G-001/);
+  assert.doesNotMatch(o, /DEC-G-026/);
+  assert.match(o, /^- DEC-G-014 /m);
+  assert.match(o, /^- DEC-P-003 /m); // project decisions without Roles reach every role
+  assert.match(o, /more decisions are for other roles/);
+  // covered by a rule this role does not have (R-SCOPE-3 is dev's) → still shown
+  assert.match(ok('onboard', '--role', 'reviewer'), /^- DEC-G-005 /m);
+  assert.doesNotMatch(ok('onboard', '--role', 'dev'), /DEC-G-005/);
+});
+
+test('decide --roles / --covered-by steer onboard; lint checks them', () => {
+  const args = ['decide', '--topic', 'ui', '--decision', 'Icons come from lucide only', '--why', 'one icon set', '--how', 'import from lucide-react', '--source', '"chỉ dùng lucide" (2026-12-02)', '--by', 'user'];
+  bad(/--roles from/, ...args, '--roles', 'boss');
+  bad(/unknown rule/, ...args, '--covered-by', 'R-NOPE-1');
+  ok(...args, '--roles', 'designer,dev');
+  assert.match(ok('onboard', '--role', 'dev'), /Icons come from lucide only/);
+  assert.doesNotMatch(ok('onboard', '--role', 'qa'), /Icons come from lucide only/);
+  const f = path.join(ROOT, '.team', 'DECISIONS.md');
+  const orig = fs.readFileSync(f, 'utf8');
+  fs.writeFileSync(f, orig.replace(/\*\*Roles:\*\* designer, dev\n/, '**Roles:** designer, boss\n**Covered by:** R-NOPE-9\n'));
+  const r = run('lint');
+  assert.equal(r.status, 1);
+  assert.match(r.stdout, /unknown role\(s\) boss/);
+  assert.match(r.stdout, /covered by R-NOPE-9, which does not exist/);
+  fs.writeFileSync(f, orig);
+});
+
+test('set size / phase --next show up in brief', () => {
+  bad(/set size S\|M\|L/, 'set', 'size', 'XL');
+  assert.match(ok('set', 'size', 's', '--note', 'one file in the header'), /size = S \(one file in the header\)/);
+  assert.match(ok('phase', 'plan', 'ok', '--note', 'S1', '--next', 'show the plan'), /next = show the plan/);
+  const b = ok('brief');
+  assert.match(b, /SIZE: S \(one file in the header\)/);
+  assert.match(b, /NEXT: show the plan/);
+});
+
+test('knowledge: a missing home is loud everywhere', () => {
+  const miss = { ...ENV, TEAM_KNOWLEDGE: path.join(HOME, 'not-mounted') };
+  const with_ = (...args) => spawnSync('node', [TEAM, ...args], { cwd: ROOT, env: miss, encoding: 'utf8' });
+  const o = with_('onboard', '--role', 'dev').stdout;
+  assert.match(o, /WARNING: shared knowledge missing/);
+  assert.match(o, /STATUS: warn/);
+  assert.match(o, /global decisions not loaded/);
+  assert.match(with_('brief').stdout, /KNOWLEDGE: MISSING .*not-mounted.*setup --home/);
+  assert.match(with_('decisions').stdout, /WARNING: global decisions not loaded/);
+  const k = with_('knowledge');
+  assert.equal(k.status, 1);
+  assert.match(k.stdout, /knowledge: MISSING/);
+});
+
+test('knowledge: lessons not committed or pushed are listed, with the commands to share them', () => {
+  assert.match(ok('knowledge'), /not a git repo/);
+  const git = (...a) => execFileSync('git', ['-C', K, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
+  git('init', '-q'); git('add', 'RULES.md', 'DECISIONS.md'); git('commit', '-qm', 'base');
+  assert.match(ok('knowledge'), /no upstream branch/);
+  assert.match(ok('brief'), /KNOWLEDGE: out of sync .*no upstream branch/);
+  const remote = path.join(HOME, 'shared.git');
+  execFileSync('git', ['init', '-q', '--bare', remote]);
+  git('remote', 'add', 'origin', remote); git('push', '-q', '-u', 'origin', 'HEAD');
+  assert.match(ok('knowledge'), /in sync/);
+  assert.doesNotMatch(ok('brief'), /KNOWLEDGE:/);
+  const l = ok('lesson', 'add', '--group', 'TOOL', '--roles', 'dev', '--rule', 'Prefer rg over grep -r in big repos.', '--why', 'grep -r took minutes', '--source', '"dùng rg đi" (2026-12-02)');
+  assert.match(l, /Only on this machine until/);
+  const id = /(R-TOOL-\d+) added/.exec(l)[1];
+  const k = ok('knowledge');
+  assert.match(k, new RegExp(`uncommitted ${id}`));
+  assert.match(k, /git -C ".*" add RULES\.md\n/);
+  assert.match(k, new RegExp(`commit -m "knowledge: add ${id}"`));
+  assert.match(k, /approve push --match/);
+  assert.match(ok('brief'), new RegExp(`KNOWLEDGE: out of sync .*not committed: ${id}`));
+  git('add', 'RULES.md'); git('commit', '-qm', 'lesson');
+  assert.match(ok('knowledge'), /1 commit\(s\) not pushed/);
+  git('push', '-q');
+  assert.match(ok('knowledge'), /in sync/);
 });
 
 test('config --set and end', () => {

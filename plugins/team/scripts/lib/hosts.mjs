@@ -33,9 +33,11 @@ export function onPath(bin) {
 export function workerCommand(host, o) {
   const m = o.model ? String(o.model) : '';
   switch (host) {
-    case 'claude': // role tools pre-approved; the team plugin's hooks still guard every call
+    case 'claude': // only the role's tools, pre-approved; no MCP servers or skills (they cost context on every
+      // turn); the team plugin's hooks still guard every call (so never --bare, which skips hooks)
       return [hostBin(host), ['-p', o.prompt, '--permission-mode', 'acceptEdits', ...(m ? ['--model', m] : []),
-        '--allowedTools', o.tools.join(',')]];
+        '--allowedTools', o.tools.join(','), ...(o.tools.length ? ['--tools', o.tools.join(',')] : []),
+        '--strict-mcp-config', '--disable-slash-commands']];
     case 'gemini': // headless Gemini cannot answer prompts: yolo, and the team extension's hooks guard every call
       return [hostBin(host), [...(m ? ['-m', m] : []), '--approval-mode', 'yolo', '-p', o.prompt]];
     case 'codex': // no hooks: Codex's own sandbox is the guard (read-only roles get a read-only sandbox)

@@ -2,7 +2,7 @@
 name: qa
 description: Team worker (dispatched only by the /team:lead manager). Verifies a change against the plan's ACCEPT criteria on the real target: runs the project's test/lint/build commands, writes tests when the plan says so, and reports PASS / FAIL / CHƯA CHẠY with evidence. Never edits product code; failures go back with an OWNER.
 tools: Read, Grep, Glob, Bash, Write, Edit
-model: inherit
+model: sonnet
 color: yellow
 ---
 

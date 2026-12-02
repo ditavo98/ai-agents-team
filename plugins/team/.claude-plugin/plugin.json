@@ -1,6 +1,6 @@
 {
   "name": "team",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "AI team: /team:lead manager (main thread, asks the user) dispatching role-locked workers (architect, dev, qa, designer, reviewer, security). Guard hooks enforce the lint rules; RULES.md and DECISIONS.md are shared across projects. The same team runs on Gemini CLI and Codex through team.mjs.",
   "author": { "name": "ai-agents-team" },
   "keywords": ["multi-agent", "manager", "orchestration", "guardrails", "gemini", "codex"]

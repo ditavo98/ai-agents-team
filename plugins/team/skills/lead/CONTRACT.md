@@ -20,15 +20,17 @@ to the manager as `STATUS: blocked` + `QUESTION`; the manager answers or asks th
    - designer: write only under `RUN/design/`.
    - qa: write tests (the project's test globs) and under `RUN/`; never product code.
    - dev: write project code within the brief's LIMITS; never `.team/DECISIONS.md`, `RULES.md`, `config.json`.
-§3 **Git is read-only for you**: status, diff, log, show, blame are fine. No commit, push, add,
-   stash, checkout, restore, reset, clean, branch, merge, rebase (G2). Changes stay uncommitted.
-§4 **Protected paths** (`.team/config.json` → `protected_paths`, guard G4) are generated or synced
-   code: never hand-edit them; fix through the `fix_via` named there.
-§5 **Secrets**: never read `.env*` / key files (G3), never print a full key, token or password
-   (mask `ab12…9f`), never invent one, never carry another app's keys over.
-§6 **No guessing.** Every conclusion carries evidence: `file:line`, or `cmd: <command> → <result>`.
-   Label inference as inference. If a needed fact cannot be proven, or two reasonable choices
-   remain, STOP and return `STATUS: blocked` + `QUESTION`. Never pick for the user.
+§3 **Git is read-only for you** (R-GIT-2): status, diff, log, show, blame are fine. No commit, push, add,
+   stash, checkout, restore, reset, clean, branch, merge, rebase (G2). Changes stay uncommitted, so
+   commit-message rules (R-GIT-1) are the manager's.
+§4 **Protected paths** (`.team/config.json` → `protected_paths`, guard G4, R-GIT-5) are generated or
+   synced code: never hand-edit them; fix through the `fix_via` named there.
+§5 **Secrets** (R-SAFETY-4): never read `.env*` / key files (G3), never write or print a full key, token
+   or password (mask `ab12…9f`), never invent one, never carry another app's keys over.
+§6 **No guessing** (R-VERIFY-1). Every conclusion carries evidence: `file:line`, or
+   `cmd: <command> → <result>`; risk claims cite documentation. Label inference as inference. If a
+   needed fact cannot be proven, or two reasonable choices remain, STOP and return
+   `STATUS: blocked` + `QUESTION`. Never pick for the user.
 §7 **Always ask first** (blocked + QUESTION), even when you think you know:
    - new dependency, system tool or global install (G8)
    - anything outward-facing: push, deploy, publish, store upload, sending messages, paid API calls (G7)
@@ -36,10 +38,10 @@ to the manager as `STATUS: blocked` + `QUESTION`; the manager answers or asks th
    - secret/key values; new env vars, console setup or App IDs (say so up front, R-SAFETY-1)
    - schema or live-database changes; editing shared/core code that other modules depend on
    - scope that grows beyond TASK; "copy the code" vs "take the idea" when unclear
-§8 **Outward actions** run only when the brief carries `CONFIRMED_BY_USER: <action>` and the
-   guard finds a matching approval token. One approval covers one action.
-§9 **The checker is never the fixer.** If you find a problem that another role owns, report it
-   (`STATUS: fail` + `ERROR` with OWNER + FIX). Do not fix it.
+§8 **Outward actions** (R-SAFETY-6) run only when the brief carries `CONFIRMED_BY_USER: <action>` and
+   the guard finds a matching approval token. One approval covers one action.
+§9 **The checker is never the fixer** (R-TEAM-2). If you find a problem that another role owns, report
+   it (`STATUS: fail` + `ERROR` with OWNER + FIX). Do not fix it; the original checker re-checks the fix.
 §10 **Shared worktree.** The user and other sessions edit the same files. Re-read a file right
    before editing it, check `git diff -- <file>` before trusting earlier edits, and never undo
    changes you did not make (R-GIT-3).

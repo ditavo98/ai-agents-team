@@ -20,6 +20,7 @@ import {
 } from './lib/common.mjs';
 import { parseCommand, writeTargets, base } from './lib/shell.mjs';
 import { normalizeHookInput, denyOutput, contextOutput } from './lib/hosts.mjs';
+import { lastContextTokens } from './lib/usage.mjs';
 
 let HOST = 'claude';
 
@@ -476,7 +477,11 @@ function recordStop(input, role, text) {
   let meta = input.agent_id
     ? metas.find((m) => m.agentId === input.agent_id)
     : metas.find((m) => m.native && m.role === role && m.status === 'running'); // older hosts: no agent_id
-  const extra = { transcript: input.agent_transcript_path || null, session_transcript: input.transcript_path || null };
+  // ctx = how big this worker's context is now: a SendMessage continuation starts from it (cached for ~5 minutes)
+  const extra = {
+    transcript: input.agent_transcript_path || null, session_transcript: input.transcript_path || null,
+    ctx: input.agent_transcript_path ? lastContextTokens(input.agent_transcript_path) || null : null,
+  };
   if (!meta) meta = recordWorkerStart(dir, { role, brief: firstUserText(input.agent_transcript_path), agentId: input.agent_id, extra });
   // every round counts: the first reply, and each reply after a SendMessage continuation
   if (meta) recordWorkerReply(meta, text || '', Object.fromEntries(Object.entries(extra).filter(([, v]) => v)));

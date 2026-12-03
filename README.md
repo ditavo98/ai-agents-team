@@ -134,16 +134,22 @@ hay skill của máy (`--strict-mcp-config --disable-slash-commands`); hook guar
 
 ### Đo và giảm token
 ```bash
-node team.mjs usage            # token từng worker của run hiện tại (đọc transcript Claude Code), kèm gợi ý
+node team.mjs usage            # chi phí từng worker của run (đọc transcript Claude Code): $ theo giá niêm yết, cache, gợi ý
 node team.mjs usage --short    # 1 dòng, manager đưa vào báo cáo cuối run
 ```
-Run thật đầu tiên (talkx, cỡ M, 6 subtask) cho thấy: worker chiếm khoảng 90% chi phí, và gần như mỗi lượt chỉ gọi 1
-tool trong khi mỗi lượt lại gửi lại toàn bộ context. Vì vậy:
-- CONTRACT §11 (R-TEAM-3): gộp các lần đọc vào một lượt; file ≤ ~300 dòng thì đọc một lần cả file; không đọc lại.
-- `team.mjs plan S2`: worker chỉ đọc phần chung và subtask của mình; manager đọc `plan --summary`, không đọc cả
-  PLAN.md.
-- Worker đã đọc code (architect sau investigate, dev khi sửa lỗi, checker khi kiểm lại) được giao tiếp việc bằng
-  SendMessage, không mở worker mới phải đọc lại từ đầu. Hook ghi số vòng (`round 2`).
+Giá lấy theo từng model và TTL cache (bảng giá ở `lib/usage.mjs`). Nếu bạn dùng gói subscription thì con số quy ra
+hạn mức chứ không phải tiền, nhưng tỷ lệ giữa các phần vẫn đúng.
+
+Run thật đầu tiên (talkx, cỡ M, 6 subtask, khoảng $21 theo giá niêm yết): output 38%, đọc cache 34%, ghi cache 28%;
+worker chiếm khoảng 90%. Cache tự nó chạy tốt (0 lần hết hạn; manager dùng TTL 1 giờ, worker dùng TTL 5 phút).
+Phần tốn nằm ở chỗ cache không giúp được:
+- **Nhiều lượt × context lớn** (đọc cache): worker gần như mỗi lượt chỉ gọi 1 tool. CONTRACT §11 (R-TEAM-3): gộp
+  các lần đọc vào một lượt; file ≤ ~300 dòng thì đọc một lần cả file; không đọc lại.
+- **Worker không dùng chung cache với nhau** (ghi cache): mỗi worker ghi bản riêng của cùng một đống code. Vì vậy:
+  chọn cỡ đội S/M/L, `team.mjs plan S2` chỉ in phần của worker đó, và dùng lại worker đã đọc code qua SendMessage
+  (`brief` hiện `ctx=… idle=…m`; nghỉ dưới 5 phút thì cache còn ấm, xem playbook §3).
+- **Lệnh chạy quá 5 phút làm hết cache của worker:** CONTRACT §12 cho lệnh có thể quá ~3 phút chạy nền và kiểm
+  mỗi ≤ 3 phút.
 
 **Model:** qa và security chạy Sonnet (`model: sonnet` trong file agent); designer khi soát UI được giao với
 `model: "sonnet"`; architect, dev, reviewer dùng model của manager.

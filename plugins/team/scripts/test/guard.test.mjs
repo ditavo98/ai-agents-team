@@ -267,12 +267,20 @@ test('hooks record Claude subagents: dispatch → running, SubagentStop → STAT
   const during = team('brief');
   assert.match(during, /dev:S3=running round 2 id=agent-dev-9/);
   assert.doesNotMatch(during, /last reply dev:S3/);
+  fs.appendFileSync(tp, JSON.stringify({ type: 'assistant', message: { usage: { cache_read_input_tokens: 40000, input_tokens: 0, output_tokens: 5000 }, content: [] } }) + '\n');
   hook('subagent-stop', { session_id: MGR, agent_id: 'agent-dev-9', agent_type: 'team:dev', agent_transcript_path: tp, transcript_path: '/x/main.jsonl', last_assistant_message: 'STATUS: ok\nNEXT: qa re-check' });
-  assert.match(team('brief'), /dev:S3=done\(ok\) round 2 id=agent-dev-9/);
-  const rec = JSON.parse(fs.readFileSync(path.join(ROOT, '.team', 'runs', fs.readFileSync(path.join(ROOT, '.team', 'runs', 'CURRENT'), 'utf8').trim(), 'workers', 'dev-S3.json'), 'utf8'));
+  // the manager sees how big its context is and whether its cache (~5 min) is still warm
+  assert.match(team('brief'), /dev:S3=done\(ok\) round 2 id=agent-dev-9 ctx=45k idle=0m \(cache warm\)/);
+  const recFile = path.join(ROOT, '.team', 'runs', fs.readFileSync(path.join(ROOT, '.team', 'runs', 'CURRENT'), 'utf8').trim(), 'workers', 'dev-S3.json');
+  const rec = JSON.parse(fs.readFileSync(recFile, 'utf8'));
   assert.equal(rec.rounds, 2);
   assert.equal(rec.transcript, tp);
   assert.equal(rec.session_transcript, '/x/main.jsonl');
+  assert.equal(rec.ctx, 45000);
+  fs.writeFileSync(recFile, JSON.stringify({ ...rec, ended: new Date(Date.now() - 10 * 60000).toISOString() }));
+  const cold = team('brief');
+  assert.match(cold, /dev:S3=done\(ok\) round 2 id=agent-dev-9 ctx=45k idle=10m/);
+  assert.doesNotMatch(cold, /dev:S3[^·]*cache warm/);
   // wait/kill are for CLI workers only
   const w = spawnSync('node', [TEAM, 'wait', 'dev:S3'], { cwd: ROOT, env: ENV, encoding: 'utf8' });
   assert.notEqual(w.status, 0); assert.match(w.stderr, /Claude subagent/);

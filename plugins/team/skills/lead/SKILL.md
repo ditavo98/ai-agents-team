@@ -103,10 +103,16 @@ Plan:
 - **M/L**: dispatch architect MODE `plan` (∥ designer MODE `spec` when designer is in the team). PLAN.md
   has subtasks `S1…Sn`, each with OWNER role, exact files, steps, ACCEPT criteria, test plan, risks,
   and "needs new secret/console: yes/no". Then `node "$TEAM" phase plan ok --note "S1..Sn"`.
-- **Reuse a worker that already read the code** (Claude Code): an architect that investigated, or that
-  returned `blocked + QUESTION`, gets the answer / its next MODE by SendMessage to its agentId, never a
-  new architect. A new worker re-reads everything; the old one has it in context (a run measured
-  2026-12-02: the second architect re-read the same files for 1.26M tokens).
+- **Reuse a worker that already read the code** (Claude Code): an architect that investigated or
+  returned `blocked + QUESTION`, a dev whose subtask needs a fix, a checker re-checking a fix. Send its
+  next step by SendMessage to its agentId: a new worker re-reads everything, and workers never share
+  cache with each other (a run measured 2026-12-02: a second architect re-read the same files, $3.72).
+  `brief` shows `ctx=… idle=…m` for each finished worker. Its cache lives ~5 minutes:
+  - idle < 5 min (`cache warm`): always reuse; it continues at cache-read price.
+  - idle ≥ 5 min (e.g. it waited for the user's answer): its first turn writes its whole context to
+    cache again, once (about $0.25 per 50k tokens on Opus 5.5). Still reuse when the next step needs
+    most of what it read. When `ctx` is large (over ~120k) and the next step needs little of it,
+    dispatch a fresh worker with a precise brief (paths and `file:line` from the old worker's report).
 
 ## 4. Approval gate (approval mode from `brief`)
 - `plan` (default): show the user a Vietnamese summary of the plan, from `node "$TEAM" plan --summary`
@@ -158,7 +164,8 @@ Only the workers of the size picked in §3:
 
 **STATUS: fail (checker ≠ fixer):**
 1. If OWNER + FIX are clear in the reply, send it to the OWNER (usually dev MODE `fix`) with the
-   report path: SendMessage to the dev that wrote that subtask, else a new dispatch. If not clear,
+   report path: SendMessage to the dev that wrote that subtask (the reuse rule in §3), else a new
+   dispatch. If not clear,
    dispatch reviewer MODE `diagnose` with the log `path:line`.
 2. When the owner replies ok, have the ORIGINAL checker re-check (SendMessage to it): the fix **and
    what it touches** (callers of what changed, the checks that covered that code), not the whole run

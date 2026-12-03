@@ -57,8 +57,12 @@ to the manager as `STATUS: blocked` + `QUESTION`; the manager answers or asks th
      sure how the code around your work behaves, read it (callers too), or return blocked (§6).
 §12 **Long commands** (install, build, test suites, emulators):
    - Redirect output to `RUN/logs/<name>.log` and read the tail.
-   - If a call may exceed ~9 minutes: `nohup bash -c '<cmd>; echo $? > <log>.exit' > <log> 2>&1 &`,
-     then poll in bounded loops until `<log>.exit` exists. Never stream thousands of lines.
+   - Your context stays cached ~5 minutes after each turn starts. One call that blocks longer makes
+     your next turn write the whole context to cache again (as much as ~25 turns of reading it from
+     cache on Opus/Sonnet 5.5). So if a call may take over ~3 minutes, run it in the background:
+     `nohup bash -c '<cmd>; echo $? > <log>.exit' > <log> 2>&1 &`, then check with a wait that
+     returns within ~3 minutes: `for i in $(seq 36); do [ -f <log>.exit ] && break; sleep 5; done; tail -5 <log>`.
+     Repeat until `<log>.exit` exists. Never stream thousands of lines.
 §13 **Language**: SUMMARY, QUESTION and the `.md` reports you write are in Vietnamese for the user.
    Code, JSON keys, logs and comments stay in English or the language the file already uses.
 §14 **Output files**: the manager asks you to write details to a path under `RUN/`. Write them

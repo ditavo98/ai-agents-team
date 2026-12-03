@@ -228,17 +228,25 @@ test('usage: tokens per agent from the Claude transcripts of the run', () => {
   const proj = path.join(HOME, '.claude', 'projects', ROOT.replace(/[^a-zA-Z0-9]/g, '-'));
   const sid = 'sess-usage';
   const later = (s) => new Date(Date.parse(st.created) + s * 1000).toISOString();
-  const turn = (id, ts, usage, tools = 1) => JSON.stringify({ type: 'assistant', timestamp: ts, message: { id, model: 'claude-opus-5-5', usage, content: Array.from({ length: tools }, (_, i) => ({ type: 'tool_use', id: `${id}-t${i}`, name: 'Bash', input: {} })) } });
+  const turn = (id, ts, usage, tools = 1, model = 'claude-opus-5-5') => JSON.stringify({ type: 'assistant', timestamp: ts, message: { id, model, usage, content: Array.from({ length: tools }, (_, i) => ({ type: 'tool_use', id: `${id}-t${i}`, name: 'Bash', input: {} })) } });
   fs.mkdirSync(path.join(proj, sid, 'subagents'), { recursive: true });
   fs.writeFileSync(path.join(proj, `${sid}.jsonl`), [
     turn('m0', new Date(Date.parse(st.created) - 60000).toISOString(), { input_tokens: 999999 }), // before the run: not counted
     turn('m1', later(1), { input_tokens: 10, cache_read_input_tokens: 1000, output_tokens: 100 }),
     turn('m1', later(1), { input_tokens: 10, cache_read_input_tokens: 1000, output_tokens: 100 }), // streamed chunk of m1
-    turn('m2', later(2), { input_tokens: 10, cache_creation_input_tokens: 400, output_tokens: 50 }, 2),
+    // the manager writes at the 1-hour TTL (2× input)
+    turn('m2', later(2), { input_tokens: 10, cache_creation_input_tokens: 400, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 400 }, output_tokens: 50 }, 2),
   ].join('\n') + '\n');
   const sub = path.join(proj, sid, 'subagents');
-  fs.writeFileSync(path.join(sub, 'agent-abc123.jsonl'), [1, 2, 3].map((i) => turn(`d${i}`, later(10 + i), { cache_read_input_tokens: 20000, output_tokens: 1000 })).join('\n') + '\n');
+  fs.writeFileSync(path.join(sub, 'agent-abc123.jsonl'), [
+    turn('d1', later(11), { cache_read_input_tokens: 20000, output_tokens: 1000 }),
+    turn('d2', later(12), { cache_read_input_tokens: 20000, output_tokens: 1000 }),
+    // 6 minutes later: the 5-minute cache expired, the whole context is written again = a cache miss
+    turn('d3', later(12 + 360), { cache_creation_input_tokens: 30000, output_tokens: 1000 }),
+  ].join('\n') + '\n');
   fs.writeFileSync(path.join(sub, 'agent-abc123.meta.json'), JSON.stringify({ agentType: 'team:dev' }));
+  fs.writeFileSync(path.join(sub, 'agent-q1.jsonl'), turn('q1', later(20), { cache_read_input_tokens: 10000, output_tokens: 500 }, 1, 'claude-sonnet-5-5') + '\n');
+  fs.writeFileSync(path.join(sub, 'agent-q1.meta.json'), JSON.stringify({ agentType: 'team:qa' }));
   fs.writeFileSync(path.join(sub, 'agent-xyz789.jsonl'), turn('e1', later(20), { cache_read_input_tokens: 5e6 }) + '\n');
   fs.writeFileSync(path.join(sub, 'agent-xyz789.meta.json'), JSON.stringify({ agentType: 'Explore' }));
   fs.mkdirSync(path.join(runDirNow(), 'workers'), { recursive: true });
@@ -246,14 +254,18 @@ test('usage: tokens per agent from the Claude transcripts of the run', () => {
   fs.mkdirSync(path.join(HOME, '.ai-agents-team', 'state', 'sessions'), { recursive: true });
   fs.writeFileSync(path.join(HOME, '.ai-agents-team', 'state', 'sessions', `${sid}.json`), JSON.stringify({ root: ROOT, via: 'prompt', marked_at: st.created }));
   const o = ok('usage');
-  // manager: m1 (once) + m2 → 2 turns, 3 tool calls; weighted = 10+1000*0.1+100*5 + 10+400*1.25+50*5 = 1370
-  assert.match(o, /^manager\s+opus-5-5\s+2\s+1\.5\s.*1\.4k\s+\d+%$/m);
-  // dev: 3 turns × (20000*0.1 + 1000*5) = 21000
-  assert.match(o, /^dev:S1\s+opus-5-5\s+3\s+1\.0\s.*21\.0k\s+\d+%$/m);
+  // $/MTok: Opus 5.5 in 4 · out 20 · read 0.20 · write 5 (5m) / 8 (1h); Sonnet 5.5 read 0.10 · out 10
+  // manager: m1 = 10*4 + 1000*0.2 + 100*20 = 2240; m2 = 10*4 + 400*8 + 50*20 = 4240 → $0.00648
+  assert.match(o, /^manager\s+opus-5-5\s+2\s+1\.5\s.*\$0\.006\s+3%$/m);
+  // dev: 2 × (20000*0.2 + 1000*20) + (30000*5 + 1000*20) = 48000 + 170000 → $0.218
+  assert.match(o, /^dev:S1\s+opus-5-5\s+3\s+1\.0\s.*\$0\.218\s+95%$/m);
+  // qa on Sonnet: 10000*0.1 + 500*10 = 6000 → $0.006 (the same tokens on Opus would be $0.012)
+  assert.match(o, /^qa:q1\s+sonnet-5-5\s+1\s+1\.0\s.*\$0\.006\s+3%$/m);
   assert.doesNotMatch(o, /Explore|xyz789/);
-  assert.match(o, /total: 5 turns · 22\.4k weighted/);
+  assert.match(o, /total: 6 turns · \$0\.230 at list price \(output 30% · cache read 4% · cache write 66% · uncached input 0%\)/);
+  assert.match(o, /cache: writes 30\.0k at 5-minute TTL, 400 at 1-hour TTL · cache misses: 1 \(dev:S1×1:/);
   assert.match(o, /hint: workers average 1\.0 tool calls per turn/);
-  assert.match(ok('usage', '--short'), /^22\.4k weighted tokens · 5 turns \(workers 1\.0 tool calls\/turn\) · dev 94% · manager 6%/);
+  assert.match(ok('usage', '--short'), /^\$0\.230 at list price · 6 turns \(workers 1\.0 tool calls\/turn\) · dev 95% · manager 3% · qa 3% · cache misses 1$/m);
 });
 
 test('config --set and end', () => {

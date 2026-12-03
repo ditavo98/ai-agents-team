@@ -325,8 +325,13 @@ function cmdBrief({ opt }) {
   const cfg = loadConfig(ROOT);
   const mapped = Object.entries(cfg.workers || {}).filter(([, v]) => v).map(([k, v]) => `${k}→${v}`).join(' ');
   const metas = workerMetas(dir);
+  // for a finished Claude subagent: its context size and how long it has been idle. Its cache lives ~5 minutes,
+  // so a SendMessage within that window is cheap; later its whole context is written to cache again (§3 of the playbook).
+  const idleMin = (m) => Math.max(0, Math.round((Date.now() - Date.parse(m.ended)) / 60000));
+  const warmth = (m) => (m.native && m.status === 'done' && m.ended
+    ? ` ctx=${m.ctx ? `${Math.round(m.ctx / 1000)}k` : '?'} idle=${idleMin(m)}m${idleMin(m) < 5 ? ' (cache warm)' : ''}` : '');
   const runs = metas.map((m) => `${m.key}=${m.status}${m.result && m.status !== 'running' ? `(${m.result})` : ''}`
-    + `${(m.rounds || 1) > 1 ? ` round ${m.rounds}` : ''}${m.agentId ? ` id=${m.agentId}` : ''}`).join(' · ');
+    + `${(m.rounds || 1) > 1 ? ` round ${m.rounds}` : ''}${m.agentId ? ` id=${m.agentId}` : ''}${warmth(m)}`).join(' · ');
   const manual = Object.entries(st.agents).filter(([k]) => !metas.some((m) => m.key === k)).map(([k, v]) => `${k}=${v}`).join(' ');
   const last = metas.filter((m) => m.status !== 'running' && m.ended && m.next).sort((a, b) => a.ended.localeCompare(b.ended)).pop();
   const native = !st.host || st.host === 'claude' ? 'Claude subagents team:*' : `team.mjs worker via ${st.host}`;
@@ -464,26 +469,29 @@ function cmdUsage({ pos, opt }) {
   const { rows, total } = runUsage(ROOT, runDir(ROOT, id), st);
   if (!rows.length) { out(`No Claude Code transcript found for run ${id} (CLI workers on gemini/codex are not counted).`); return; }
   const k = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
-  const pct = (n) => `${Math.round((n / (total.weighted || 1)) * 100)}%`;
+  const usd = (n) => `$${n < 10 ? n.toFixed(3) : n.toFixed(2)}`;
+  const pct = (n) => `${Math.round((n / (total.usd || 1)) * 100)}%`;
   const workers = rows.filter((r) => r.role !== 'manager');
   const wTurns = workers.reduce((s, r) => s + r.turns, 0);
   const perTurn = wTurns ? (workers.reduce((s, r) => s + r.calls, 0) / wTurns).toFixed(1) : '-';
   const byRole = {};
-  for (const r of rows) byRole[r.role] = (byRole[r.role] || 0) + r.weighted;
+  for (const r of rows) byRole[r.role] = (byRole[r.role] || 0) + r.usd;
   const roles = Object.entries(byRole).sort((a, b) => b[1] - a[1]).map(([r, w]) => `${r} ${pct(w)}`).join(' · ');
+  const missed = rows.filter((r) => r.misses).map((r) => `${r.key}×${r.misses}`).join(', ');
   if (opt.short) {
-    out(`${k(total.weighted)} weighted tokens · ${total.turns} turns (workers ${perTurn} tool calls/turn) · ${roles}`);
+    out(`${usd(total.usd)} at list price · ${total.turns} turns (workers ${perTurn} tool calls/turn) · ${roles}${total.misses ? ` · cache misses ${total.misses}` : ''}`);
     return;
   }
   out(`Token usage of run ${id} (Claude Code transcripts; CLI workers on gemini/codex are not counted)`);
-  out(`${'agent'.padEnd(22)} ${'model'.padEnd(16)} ${'turns'.padStart(5)} ${'calls/turn'.padStart(10)} ${'max ctx'.padStart(8)} ${'cache read'.padStart(10)} ${'cache write'.padStart(11)} ${'output'.padStart(7)} ${'weighted'.padStart(9)} ${'%'.padStart(4)}`);
+  out(`${'agent'.padEnd(22)} ${'model'.padEnd(16)} ${'turns'.padStart(5)} ${'calls/turn'.padStart(10)} ${'max ctx'.padStart(8)} ${'cache read'.padStart(10)} ${'cache write'.padStart(11)} ${'output'.padStart(7)} ${'cost'.padStart(8)} ${'%'.padStart(4)}`);
   for (const r of rows) {
-    out(`${r.key.slice(0, 22).padEnd(22)} ${String(r.model || '-').replace(/^claude-/, '').slice(0, 16).padEnd(16)} ${String(r.turns).padStart(5)} ${(r.turns ? (r.calls / r.turns).toFixed(1) : '-').padStart(10)} ${k(r.maxCtx).padStart(8)} ${k(r.cacheRead).padStart(10)} ${k(r.cacheWrite).padStart(11)} ${k(r.output).padStart(7)} ${k(r.weighted).padStart(9)} ${pct(r.weighted).padStart(4)}`);
+    out(`${r.key.slice(0, 22).padEnd(22)} ${String(r.model || '-').replace(/^claude-/, '').slice(0, 16).padEnd(16)} ${String(r.turns).padStart(5)} ${(r.turns ? (r.calls / r.turns).toFixed(1) : '-').padStart(10)} ${k(r.maxCtx).padStart(8)} ${k(r.cacheRead).padStart(10)} ${k(r.cacheWrite).padStart(11)} ${k(r.output).padStart(7)} ${usd(r.usd).padStart(8)} ${pct(r.usd).padStart(4)}`);
   }
-  const share = (n) => `${Math.round((n / (total.weighted || 1)) * 100)}%`;
-  out(`total: ${total.turns} turns · ${k(total.weighted)} weighted (cache read ${share(total.cacheRead * 0.1)} · output ${share(total.output * 5)} · cache write ${share(total.cacheWrite * 1.25)})`);
+  out(`total: ${total.turns} turns · ${usd(total.usd)} at list price (output ${pct(total.usdOut)} · cache read ${pct(total.usdRead)} · cache write ${pct(total.usdWrite)} · uncached input ${pct(total.usdIn)})`);
   out(`by role: ${roles}`);
-  out('weighted = input-equivalent tokens: cache read ×0.1, cache write ×1.25, output ×5. Model price differences (Opus vs Sonnet) are not included.');
+  out(`cache: writes ${k(total.cacheWrite - total.cacheWrite1h)} at 5-minute TTL, ${k(total.cacheWrite1h)} at 1-hour TTL · cache misses: ${total.misses}${missed ? ` (${missed}: a turn re-wrote its whole context, usually after a pause over the TTL)` : ''}`);
+  out('Prices: list $/MTok in lib/usage.mjs (cache read 0.05× input on Opus/Sonnet 5.5, write 1.25× at 5-minute TTL, 2× at 1-hour TTL). On a subscription this maps to usage limits, not dollars.');
+  if (!total.priced) out('note: some models are not in the price table; they were priced as Opus 5.5.');
   if (wTurns && Number(perTurn) < 1.5) out(`hint: workers average ${perTurn} tool calls per turn; every turn re-sends the whole context. Batch reads (CONTRACT §11).`);
 }
 

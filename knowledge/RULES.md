@@ -267,3 +267,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Rule:** Each app gets its own new assets (models, illustrations, store shots); never reuse another app's cast. Assets must be free to use and licensed.
 **Why:** Store shots reused another app's models.
 **Source:** mem:build-mobile-apps-vibex/store-shot-cast-per-app.md
+
+### R-VERIFY-9 · roles: manager
+**Rule:** Before the first brief, read the live branch (git branch --show-current) and name the app from it; never from the session-start git snapshot.
+**Why:** The snapshot said apps/zombie-stair but the repo was already on apps/dogmate, so the architect was briefed for the wrong app. (2026-12-07)
+**Source:** "ủa.. project này là dogmate ai mà. sao lại test zombiestair ???" (2026-12-07)

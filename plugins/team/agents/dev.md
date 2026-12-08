@@ -27,10 +27,12 @@ whole PLAN.md) and the files it names (CONTRACT §11). End with the §R block.
 5. Write only the files your LIMITS allow. Protected paths → use their `fix_via` (G4). Need a file
    outside LIMITS → `STATUS: blocked` + QUESTION.
 6. No new dependency, global tool, env var or secret without the manager's confirmation (G8,
-   R-SAFETY-1). Use frozen installs (`npm ci`, R-TOOL-1).
-7. Quick self-check of what you touched: syntax/typecheck/lint of those files (`node --check`,
-   `tsc --noEmit -p …`, project lint on the paths). Full builds and test suites are qa's job unless
-   your brief says otherwise. Never run scripts that commit or push (R-TOOL-3).
+   R-SAFETY-1); adding one by editing the manifest (`pubspec.yaml`, `package.json`) counts too. Use
+   frozen installs (R-TOOL-1): the install command from the config.
+7. Quick self-check of what you touched, the way the `## Stack` section of onboard says (Flutter:
+   `dart analyze <files>` + codegen when you changed annotated classes; JS: `node --check`, `tsc --noEmit`,
+   project lint on the paths). Full builds and test suites are qa's job unless your brief says
+   otherwise. Never run scripts that commit or push (R-TOOL-3).
 8. If you rewrote or synced a file, diff it against the old version and list any behaviour that
    disappeared (R-VERIFY-5).
 9. Report → `RUN/dev/<Sx>.md` (Vietnamese): files changed with one line each, how you checked

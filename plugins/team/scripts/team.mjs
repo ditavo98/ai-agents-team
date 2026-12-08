@@ -17,6 +17,7 @@ import {
   geminiExtension, codexPrompt, pointerSkill, agentsMdSnippet, writeFiles,
 } from './lib/hosts.mjs';
 import { runUsage } from './lib/usage.mjs';
+import { STACKS, detectStack, stackDefaults, stackGuidance, stackLine } from './lib/stacks.mjs';
 
 // ---------------------------------------------------------------- args
 function parseArgs(argv) {
@@ -138,27 +139,6 @@ function cmdKnowledge() {
   }
 }
 
-function detectCommands(root) {
-  const c = { ...DEFAULT_CONFIG.commands };
-  const pkg = readJSON(path.join(root, 'package.json'));
-  if (pkg) {
-    const pm = exists(path.join(root, 'pnpm-lock.yaml')) ? 'pnpm' : exists(path.join(root, 'yarn.lock')) ? 'yarn'
-      : exists(path.join(root, 'bun.lockb')) || exists(path.join(root, 'bun.lock')) ? 'bun' : 'npm';
-    const run = (s) => (pm === 'npm' ? `npm run ${s}` : `${pm} ${s}`);
-    c.install = pm === 'npm' ? 'npm ci' : pm === 'yarn' ? 'yarn install --frozen-lockfile' : `${pm} install --frozen-lockfile`;
-    const sc = pkg.scripts || {};
-    for (const [key, names] of Object.entries({ dev: ['dev', 'start'], build: ['build'], test: ['test', 'test:unit'], lint: ['lint'], typecheck: ['typecheck', 'type-check', 'tsc'] })) {
-      const n = names.find((x) => sc[x]); if (n) c[key] = n === 'test' && pm === 'npm' ? 'npm test' : run(n);
-    }
-  } else if (exists(path.join(root, 'pubspec.yaml'))) {
-    Object.assign(c, { install: 'flutter pub get', test: 'flutter test', lint: 'flutter analyze', build: 'flutter build apk --debug' });
-  } else if (exists(path.join(root, 'Cargo.toml'))) {
-    Object.assign(c, { build: 'cargo build', test: 'cargo test', lint: 'cargo clippy' });
-  } else if (exists(path.join(root, 'pyproject.toml')) || exists(path.join(root, 'requirements.txt'))) {
-    Object.assign(c, { test: 'pytest' });
-  }
-  return c;
-}
 function addGitExclude(root, lines) {
   const ex = path.join(root, '.git', 'info', 'exclude');
   if (!isDir(path.join(root, '.git'))) return false;
@@ -176,7 +156,13 @@ function cmdInit({ opt }) {
   }
   fs.mkdirSync(path.join(td, 'runs'), { recursive: true });
   fs.mkdirSync(path.join(td, 'state'), { recursive: true });
-  const cfg = { ...DEFAULT_CONFIG, commands: detectCommands(root) };
+  // the stack decides the defaults: commands, generated code to protect, secret files, test lanes (lib/stacks.mjs)
+  const st = detectStack(root);
+  const d = stackDefaults(root, st);
+  const cfg = {
+    ...DEFAULT_CONFIG, stack: st, commands: d.commands, protected_paths: d.protected_paths, secret_globs: d.secret_globs,
+    lanes: { ...DEFAULT_CONFIG.lanes, ...d.lanes }, notes: d.notes,
+  };
   writeJSON(path.join(td, 'config.json'), cfg);
   if (!exists(path.join(td, 'DECISIONS.md'))) {
     fs.writeFileSync(path.join(td, 'DECISIONS.md'), `# Project decisions (DEC-P)\n\nWritten only via \`team.mjs decide --scope project\`. Read before asking the user again.\nFormat and statuses: see knowledge/DECISIONS.md in the ai-agents-team repo.\n\n## Entries\n`);
@@ -186,9 +172,37 @@ function cmdInit({ opt }) {
   }
   const excluded = addGitExclude(root, ['.team/runs/', '.team/state/']);
   out(`initialised ${td}`);
-  out(`detected commands: ${JSON.stringify(cfg.commands)}`);
+  out(`detected stack: ${stackLine(st)}`);
+  out(`detected commands: ${JSON.stringify(Object.fromEntries(Object.entries(cfg.commands).filter(([, v]) => v)))}`);
+  for (const p of cfg.protected_paths) out(`detected protected: ${p.glob} → fix via ${p.fix_via}`);
+  if (cfg.secret_globs.length) out(`detected secret_globs: ${cfg.secret_globs.join(', ')}`);
+  if (cfg.notes) out(`notes: ${cfg.notes}`);
   out(excluded ? 'added .team/runs/ and .team/state/ to .git/info/exclude (local only; .gitignore untouched)' : 'not a git repo: nothing excluded');
-  out('CONFIRM WITH THE USER before work starts: commands, protected_paths (generated/synced code), approval mode (plan|auto|phase).');
+  out('CONFIRM WITH THE USER before work starts: stack, commands, protected_paths (generated/synced code), approval mode (plan|auto|phase).');
+}
+/** Which stack this repo is, and the config values that follow from it. Changes nothing unless --out. */
+function cmdDetect({ opt }) {
+  const st = detectStack(ROOT);
+  const d = stackDefaults(ROOT, st);
+  const proposal = {
+    stack: st, commands: Object.fromEntries(Object.entries(d.commands).filter(([, v]) => v)),
+    protected_paths: d.protected_paths, secret_globs: d.secret_globs, ...(Object.keys(d.lanes).length ? { lanes: d.lanes } : {}), notes: d.notes,
+  };
+  out(`stack: ${stackLine(st)}`);
+  for (const e of d.evidence) out(`evidence: ${e}`);
+  if (hasTeam(ROOT)) {
+    const cur = loadConfig(ROOT).stack;
+    out(cur ? `config.json has stack: ${stackLine(cur)}` : 'config.json has no stack yet (onboard detects it on the fly)');
+  }
+  if (opt.out && opt.out !== true) {
+    writeJSON(path.resolve(String(opt.out)), proposal);
+    out(`wrote ${opt.out}. Show it to the user; apply with: node "${TEAM_BIN}" config --from ${opt.out}`);
+  } else out(JSON.stringify(proposal, null, 2));
+}
+function stackProblem(stack) {
+  if (!stack) return null;
+  const n = typeof stack === 'string' ? stack : stack.name;
+  return STACKS.includes(n) ? null : `stack.name must be ${STACKS.join('|')} (got ${JSON.stringify(n)})`;
 }
 
 function cmdConfig({ opt }) {
@@ -220,6 +234,8 @@ function cmdConfig({ opt }) {
   }
   checkNoSecret({ config: JSON.stringify(cfg) });
   if (cfg.approval && !['plan', 'auto', 'phase'].includes(cfg.approval)) fail('approval must be plan|auto|phase');
+  const sp = stackProblem(cfg.stack);
+  if (sp) fail(sp);
   const wp = workersConfigProblem(cfg.workers);
   if (wp) fail(wp);
   if (changed.length) { writeJSON(f, cfg); out(`config updated: ${changed.join(', ')}`); }
@@ -340,6 +356,7 @@ function cmdBrief({ opt }) {
     `TEAM_BIN: ${TEAM_BIN}`,
     `HOST: ${st.host || '-'} · PLAYBOOK: node "${TEAM_BIN}" playbook --host ${st.host || 'claude'}`,
     `WORKERS: ${mapped ? `${mapped} (others: ${native})` : native}`,
+    `STACK: ${stackLine(cfg.stack || detectStack(ROOT))}${cfg.stack ? '' : ' (detected now; not in config.json)'}`,
     `TASK: ${st.task.split('\n')[0].slice(0, 200)}`,
     `RUN: ${dir}`,
     `APPROVAL: ${st.approval} · plan approved: ${st.plan_approved ? `yes ("${(st.plan_approved_quote || '').slice(0, 60)}")` : 'no'}`
@@ -708,8 +725,8 @@ function cmdOnboard({ opt }) {
   }
   out(`\n## Rules that apply to you (${role}): cite by id. Rules cited in the CONTRACT are not repeated.`);
   for (const e of rules.filter((x) => !inContract.has(x.m?.[1]))) out(`- ${e.m?.[1]}: ${e.fields.rule || ''}`);
+  const cfg = loadConfig(ROOT);
   if (hasTeam(ROOT)) {
-    const cfg = loadConfig(ROOT);
     out('\n## Project config (.team/config.json)');
     out(`root: ${ROOT}`);
     out(`commands: ${Object.entries(cfg.commands).filter(([, v]) => v).map(([k, v]) => `${k}=\`${v}\``).join(' · ') || '(none set: ask)'}`);
@@ -717,6 +734,13 @@ function cmdOnboard({ opt }) {
     if (role === 'qa') out(`your write lane: ${(cfg.lanes.qa || []).join(', ')} + .team/runs/**`);
     if (role === 'designer') out(`your write lane: .team/runs/**/design/** ${(cfg.lanes.designer || []).join(', ')}`);
     if (cfg.notes) out(`notes: ${cfg.notes}`);
+  }
+  // how this team works on THIS stack (Flutter, JS, …): one section, from lib/stacks.mjs
+  const st = cfg.stack || detectStack(ROOT);
+  const guide = stackGuidance(st, role, cfg);
+  if (guide.length) {
+    out(`\n## Stack: ${guide[0]}`);
+    for (const l of guide.slice(1)) out(l);
   }
   out('\n## Decisions for your role (do not re-ask; cite the id)');
   const inForce = new Set([...rules.map((e) => e.m?.[1]), ...inContract]);
@@ -1077,6 +1101,8 @@ function cmdLint({ opt }) {
       if (raw.approval && !['plan', 'auto', 'phase'].includes(raw.approval)) problems.push(['error', cfgFile, `approval must be plan|auto|phase`]);
       for (const p of raw.protected_paths || []) if (typeof p !== 'string' && !p?.glob) problems.push(['error', cfgFile, 'protected_paths entries need a glob']);
       for (const r of raw.outward_commands || []) { try { new RegExp(r); } catch { problems.push(['error', cfgFile, `outward_commands: bad regex ${r}`]); } }
+      const sp = stackProblem(raw.stack);
+      if (sp) problems.push(['error', cfgFile, sp]);
       const wp = workersConfigProblem(raw.workers);
       if (wp) problems.push(['error', cfgFile, wp]);
     }
@@ -1095,7 +1121,8 @@ setup [--home <ai-agents-team repo>/knowledge]   remember where the shared RULES
 knowledge                                is it loaded here? anything not shared with other machines? (+ commands)
 install claude|gemini|codex|skill|agents-md  wire the team into an agent host (see README)
 playbook [--host claude|gemini|codex|generic] [args]   the manager playbook (entry point on non-Claude hosts)
-init [--force]                           create .team/ in this repo (config, ledgers, runs/)
+init [--force]                           create .team/ in this repo: detects the stack and fills the config from it
+detect [--out proposal.json]             which stack this repo is (flutter, js, …) and the config it implies (changes nothing)
 config [--from proposal.json] [--set key=<json>]   show / update .team/config.json
 start "<task>" [--approval plan|auto|phase] [--host h]   open a run (marks this session as manager)
 resume [run-id] [--host h] · end [--status done|cancelled]
@@ -1120,7 +1147,7 @@ onboard --role <role>                    what a worker reads first (CONTRACT + r
 lint                                     check ledgers, agents, hooks, project config`;
 
 const CMDS = {
-  setup: cmdSetup, knowledge: cmdKnowledge, init: cmdInit, config: cmdConfig, start: cmdStart, resume: cmdResume, end: cmdEnd, brief: cmdBrief,
+  setup: cmdSetup, knowledge: cmdKnowledge, init: cmdInit, detect: cmdDetect, config: cmdConfig, start: cmdStart, resume: cmdResume, end: cmdEnd, brief: cmdBrief,
   'brief-template': cmdBriefTemplate, plan: cmdPlan, usage: cmdUsage, phase: cmdPhase, set: cmdSet, agent: cmdAgent, question: cmdQuestion,
   answer: cmdAnswer, approve: cmdApprove, approvals: cmdApprovals, decide: cmdDecide, decisions: cmdDecisions,
   lesson: cmdLesson, rules: cmdRules, onboard: cmdOnboard, lint: cmdLint,

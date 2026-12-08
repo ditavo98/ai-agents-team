@@ -11,6 +11,9 @@ to the manager as `STATUS: blocked` + `QUESTION`; the manager answers or asks th
 - **LIMITS**: what you may write and how many attempts you get. **ACCEPT**: how your work is judged.
 - **Rules** `R-…` (judgement) and **guards** `G1–G10` (mechanical hooks) are listed by
   `node "$TEAM" onboard --role <you>`; cite rules by id.
+- **Stack**: the project's stack (Flutter, JS, …), detected at `init`. `onboard` prints a `## Stack`
+  section: how to build, test, check and launch on THIS stack. Where it differs from the generic examples
+  in your role file (e.g. `node --check`), the Stack section wins.
 
 ## Rules (cite as "CONTRACT §n")
 §1 **One job.** Do exactly TASK. Nothing outside LIMITS. Other problems you notice go into your
@@ -74,7 +77,8 @@ to the manager as `STATUS: blocked` + `QUESTION`; the manager answers or asks th
      the Codex sandbox). Return blocked + QUESTION quoting the
      refused command, so the manager can ask the user to allow it.
    - Prefer simple commands run from ROOT (no `cd … &&`, no `VAR=… &&` prefixes): permission
-     rules match them more reliably.
+     rules match them more reliably. A project command that itself starts with `cd <app dir> &&`
+     (an app in a subfolder, e.g. Flutter) is run as written.
 §16 **Never mark a check passed that you did not run.** Write "chưa chạy" and why (R-VERIFY-2).
 
 ## §R: your final message, ≤ 8 lines, exactly this shape

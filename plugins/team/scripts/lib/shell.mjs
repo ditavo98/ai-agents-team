@@ -134,6 +134,11 @@ export function parseCommand(src, depth = 0) {
       if (p === 'sudo' || p === 'doas') { s.sudo = true; w.shift(); while (w[0]?.startsWith('-')) w.shift(); continue; }
       if (p === 'env') { w.shift(); while (w[0] && (w[0].startsWith('-') || /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0]))) w.shift(); continue; }
       if (['nohup', 'time', 'command', 'builtin', 'exec', 'nice', 'caffeinate'].includes(p)) { w.shift(); while (w[0]?.startsWith('-')) w.shift(); continue; }
+      // Flutter version managers: `fvm flutter pub add x`, `fvm spawn 3.24.0 flutter test`, `fvm exec dart …` = the inner command
+      if (p === 'fvm') {
+        const i = ['flutter', 'dart'].includes(w[1]) ? 1 : w[1] === 'exec' ? 2 : w[1] === 'spawn' ? 3 : -1;
+        if (i !== -1 && w[i]) { w.splice(0, i); continue; }
+      }
       break;
     }
     s.words = w;

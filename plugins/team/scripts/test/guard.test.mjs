@@ -288,6 +288,86 @@ test('hooks record Claude subagents: dispatch → running, SubagentStop → STAT
   assert.match(team('workers'), /dev:S3 · dev subagent agent-dev-9 · done ok/);
 });
 
+// ---------------------------------------------------------------- Flutter projects
+// The guard is stack-neutral, but Flutter has its own secret files, toolchain, release tools and lockfiles.
+const put = (rel, text) => { fs.mkdirSync(path.dirname(abs(rel)), { recursive: true }); fs.writeFileSync(abs(rel), text); };
+const PUBSPEC = 'name: demo\ndependencies:\n  flutter:\n    sdk: flutter\n  http: ^1.2.0\ndev_dependencies:\n  build_runner: ^2.4.0\nflutter:\n  uses-material-design: true\n';
+test('Flutter: G3 signing passwords (key.properties) are secrets', () => {
+  put('android/key.properties', 'storePassword=x\n');
+  denies(pre('w', 'team:dev', 'Read', { file_path: abs('android/key.properties') }), 'G3');
+  denies(bash('qa', 'cat android/key.properties'), 'G3');
+  denies(bash('dev', 'grep -n Password android/keystore.properties'), 'G3');
+  allows(pre('w', 'team:dev', 'Read', { file_path: abs('android/local.properties') }));
+});
+test('Flutter: G9 sees lockfiles below the root and commands run through fvm', () => {
+  put('ios/Podfile.lock', 'PODS: []\n');
+  put('apps/shop/pubspec.lock', 'packages: {}\n');
+  const g9 = (sid, cmd, lock) => {
+    pre(sid, 'team:dev', 'Bash', { command: cmd });
+    fs.appendFileSync(abs(lock), '# changed\n');
+    return hook('post', { session_id: sid, agent_type: 'team:dev', tool_name: 'Bash', tool_input: { command: cmd } });
+  };
+  assert.match(g9('sess-g9-pod', 'cd ios && pod install', 'ios/Podfile.lock'), /G9.*ios\/Podfile\.lock/);
+  assert.match(g9('sess-g9-sub', 'cd apps/shop && flutter pub get', 'apps/shop/pubspec.lock'), /G9.*apps\/shop\/pubspec\.lock/);
+  assert.match(g9('sess-g9-fvm', 'cd apps/shop && fvm flutter pub get', 'apps/shop/pubspec.lock'), /G9/);
+  assert.match(g9('sess-g9-msg', 'flutter pub get', 'apps/shop/pubspec.lock'), /--enforce-lockfile/);
+});
+test('Flutter: G6 machine-wide toolchain changes need approval', () => {
+  denies(bash('dev', 'flutter upgrade'), 'G6');
+  denies(bash('dev', 'flutter channel beta'), 'G6');
+  denies(bash('dev', 'flutter config --enable-web'), 'G6');
+  denies(bash('dev', 'dart pub global activate flutterfire_cli'), 'G6');
+  denies(bash('dev', 'fvm use 3.27.0'), 'G6');
+  denies(bash('dev', 'sdkmanager "platforms;android-35"'), 'G6');
+  allows(bash('dev', 'flutter channel'));
+  allows(bash('dev', 'flutter config --list'));
+  allows(bash('dev', 'sdkmanager --list'));
+  allows(bash('dev', 'rm -rf build .dart_tool ios/Pods ios/.symlinks'));
+});
+test('Flutter: G7 release, distribution and data-wiping installs need approval', () => {
+  denies(bash('qa', 'flutter install -d emulator-5554'), 'G7');
+  denies(bash('qa', 'fvm flutter install'), 'G7');
+  denies(bash('dev', 'shorebird release android --flavor prod'), 'G7');
+  denies(bash('dev', 'shorebird patch ios'), 'G7');
+  denies(bash('dev', 'firebase appdistribution:distribute app.apk --app 1:2:android:3 --groups qa'), 'G7');
+  denies(bash('dev', 'flutterfire configure --project=demo'), 'G7');
+  denies(bash('qa', 'ios-deploy --bundle build/ios/iphoneos/Runner.app'), 'G7');
+  allows(bash('qa', 'adb install -r build/app/outputs/flutter-apk/app-debug.apk'));
+  allows(bash('qa', 'flutter build apk --debug --flavor dev'));
+  allows(bash('dev', 'shorebird releases list'));
+});
+test('Flutter: G8 covers fvm and adding a package by editing pubspec.yaml / package.json', () => {
+  put('pubspec.yaml', PUBSPEC);
+  denies(bash('dev', 'fvm flutter pub add dio'), 'G8');
+  denies(bash('dev', 'fvm spawn 3.24.0 dart pub add dev:mockito'), 'G8');
+  const addDio = { file_path: abs('pubspec.yaml'), old_string: '  http: ^1.2.0\n', new_string: '  http: ^1.2.0\n  dio: ^5.0.0\n' };
+  const r = pre('w', 'team:dev', 'Edit', addDio);
+  denies(r, 'G8');
+  assert.match(r.reason, /dio/);
+  denies(pre('w', 'team:dev', 'MultiEdit', { file_path: abs('pubspec.yaml'), edits: [{ old_string: '  build_runner: ^2.4.0\n', new_string: '  build_runner: ^2.4.0\n  mockito: ^5.4.0\n' }] }), 'G8');
+  denies(pre('w', 'team:dev', 'Write', { file_path: abs('pubspec.yaml'), content: PUBSPEC.replace('http: ^1.2.0', 'http: ^1.2.0\n  riverpod: ^2.0.0') }), 'G8');
+  // not a new dependency: assets, version bumps, moving nothing
+  allows(pre('w', 'team:dev', 'Edit', { file_path: abs('pubspec.yaml'), old_string: '  uses-material-design: true\n', new_string: '  uses-material-design: true\n  assets:\n    - assets/\n' }));
+  allows(pre('w', 'team:dev', 'Edit', { file_path: abs('pubspec.yaml'), old_string: '  http: ^1.2.0\n', new_string: '  http: ^1.3.0\n' }));
+  // package.json works the same way
+  put('web/package.json', JSON.stringify({ dependencies: { react: '^19.0.0' } }, null, 2) + '\n');
+  denies(pre('w', 'team:dev', 'Edit', { file_path: abs('web/package.json'), old_string: '"react": "^19.0.0"', new_string: '"react": "^19.0.0",\n    "lodash": "^4.17.21"' }), 'G8');
+  // after the user's yes, the token of `flutter pub add dio` also covers the same edit (one use)
+  team('approve', 'deps', '--match', 'flutter pub add dio', '--quote', 'thêm dio đi');
+  allows(pre('w', 'team:dev', 'Edit', addDio));
+  denies(pre('w', 'team:dev', 'Edit', addDio), 'G8');
+});
+test('Flutter: generated code is protected, its generator still runs, qa writes nested tests', () => {
+  team('config', '--set', 'protected_paths=[{"glob":"src/generated/**","why":"codegen","fix_via":"npm run codegen"},{"glob":"**/*.g.dart","why":"build_runner","fix_via":"dart run build_runner build"}]');
+  const r = pre('w', 'team:dev', 'Edit', { file_path: abs('lib/models/user.g.dart'), old_string: 'a', new_string: 'b' });
+  denies(r, 'G4');
+  assert.match(r.reason, /build_runner/);
+  allows(bash('dev', 'dart run build_runner build --delete-conflicting-outputs'));
+  allows(pre('w', 'team:qa', 'Write', { file_path: abs('apps/shop/test/helpers/pump_app.dart'), content: '' }));
+  allows(pre('w', 'team:qa', 'Write', { file_path: abs('test_driver/main_test.dart'), content: '' }));
+  denies(pre('w', 'team:qa', 'Write', { file_path: abs('lib/main.dart'), content: '' }), 'G5');
+});
+
 test('guard fails open on garbage input', () => {
   const r = spawnSync('node', [GUARD, 'pre'], { input: 'not json', env: ENV, encoding: 'utf8' });
   assert.equal(r.status, 0);

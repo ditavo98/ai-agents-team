@@ -54,15 +54,19 @@ same on every agent host (Claude Code, Gemini CLI, Codex, …); only the mechani
 - `$ARGUMENTS` = `status` → `node "$TEAM" brief`, show it in Vietnamese, done.
 - `end` → `node "$TEAM" end`, done. `resume` → `node "$TEAM" resume`, continue at §4–§6 from `NEXT`.
 - An active run exists → ask: continue it or start fresh (`end --status cancelled`, then start).
-- No `.team/` yet → `node "$TEAM" init` first (it auto-detects commands).
+- No `.team/` yet → `node "$TEAM" init` first. It detects the stack (Flutter, JS, …) and fills the
+  config from it: commands, generated code to protect, secret files, test lanes. Tell the user the
+  detected stack in your first message. Workers get the stack's way of working from `onboard`
+  (`## Stack`); never repeat it in briefs.
 - `node "$TEAM" start "<task, in the user's words>"` (add `--host <host>` when not on Claude Code). Keep
   `RUN` and `TEAM_BIN` from its output.
 - Output says `KNOWLEDGE: MISSING` (new machine, unmounted drive) → the team has no rules and no
   global decisions. Tell the user first, with the fix it prints, and ask: fix it first (recommended)
   or run without them. `KNOWLEDGE: out of sync` → mention it in one line; deal with it at §7.
 - **First run in this repo** (init just ran):
-  1. Dispatch architect MODE `init`. It writes `RUN/config-proposal.json` + `.md`, proposing
-     commands, `protected_paths` (generated/synced code, with `fix_via`) and test globs.
+  1. Dispatch architect MODE `init`. It verifies what init detected and writes
+     `RUN/config-proposal.json` + `.md` with only the changes: commands, `protected_paths`
+     (generated/synced code, with `fix_via`), `secret_globs` and test globs.
   2. Show the user the important values (protected paths, approval mode) and ask them to confirm.
   3. Apply with `node "$TEAM" config --from RUN/config-proposal.json` (or `config --set key=json`).
   4. Record the user's choices with `decide --scope project --by user`.

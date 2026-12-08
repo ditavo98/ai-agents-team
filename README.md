@@ -14,6 +14,8 @@ Chạy được trên **Claude Code, Gemini CLI, Codex (GPT)**, và agent bất 
 | security | soát secrets, auth, injection, dependency | sửa |
 
 Kèm theo:
+- **Làm theo stack của dự án**: `init` tự nhận ra dự án là Flutter, JS, Rust hay Python và đặt quy trình theo đó
+  (lệnh, file sinh tự động cần khoá, file secret, chỗ viết test, hướng dẫn riêng cho từng vai). Xem mục "Theo stack".
 - **Lint rules** chặn bằng máy (hook `guard.mjs`, G1–G10).
 - **Luật phán đoán** rút từ lỗi cũ (`knowledge/RULES.md`, 51 luật).
 - **Sổ quyết định** (`knowledge/DECISIONS.md` + `.team/DECISIONS.md` mỗi dự án), để không hỏi lại điều đã chốt.
@@ -98,7 +100,7 @@ node "$REPO/plugins/team/scripts/team.mjs" knowledge   # đang đọc từ đâu
 /team:lead end                                  # đóng run
 ```
 Luồng chạy:
-1. **Lần đầu trong repo:** manager tạo `.team/`, architect đề xuất config (lệnh test/build, thư mục generated/synced cần bảo vệ), bạn xác nhận.
+1. **Lần đầu trong repo:** manager chạy `init` (tự nhận stack và điền sẵn config), architect soát lại và chỉ đề xuất phần cần sửa, bạn xác nhận.
 2. **Làm rõ:** manager tra sổ quyết định trước, chỉ hỏi bạn điều chưa có (tối đa 4 câu/lần).
 3. **Chọn cỡ đội** (mỗi worker là một context mới, đọc lại code từ đầu, nên càng ít worker càng ít token):
    - **S** (1 thay đổi, ~1–3 file): dev → qa. Manager tự viết plan 2–4 dòng, không gọi architect.
@@ -154,6 +156,25 @@ Phần tốn nằm ở chỗ cache không giúp được:
 **Model:** qa và security chạy Sonnet (`model: sonnet` trong file agent); designer khi soát UI được giao với
 `model: "sonnet"`; architect, dev, reviewer dùng model của manager.
 
+## Theo stack của dự án (`plugins/team/scripts/lib/stacks.mjs`)
+`init` đọc repo, nhận stack rồi ghi `stack` cùng các giá trị mặc định vào `.team/config.json`. `team.mjs detect` chạy lại
+bước nhận diện mà không đổi gì (`--out f.json` để áp bằng `config --from f.json`). Dự án đã `init` từ trước mà chưa có
+`stack` thì `onboard`/`brief` tự nhận stack lúc chạy.
+
+Mỗi worker nhận một mục `## Stack` trong `onboard`, ghi cách build, test, kiểm và chạy app trên đúng stack đó. Mục này
+được ưu tiên hơn các ví dụ chung trong file vai.
+
+| | Flutter | JS/TS |
+|---|---|---|
+| Nhận diện | `pubspec.yaml` có `sdk: flutter` ở gốc, hoặc app trong thư mục con (sâu tối đa 2 cấp) | `package.json` ở gốc |
+| Lệnh | `flutter pub get --enforce-lockfile`, `flutter test`, `flutter analyze`, `flutter build apk --debug --flavor <đầu tiên> -t lib/main_<flavor>.dart`, `dart run build_runner build`; tự thêm `cd <app> && ` và `fvm ` khi cần | lệnh từ `scripts`, cài bằng `npm ci` / `--frozen-lockfile` |
+| Khoá file sinh (G4) | nhóm theo header `GENERATED CODE - DO NOT MODIFY BY HAND` / `DO NOT EDIT`: `**/*.g.dart`, `**/*.freezed.dart`, `lib/generated/**` (flutter_intl), output gen-l10n, `firebase_options.dart` của FlutterFire; chỉ dùng glob khi không có file viết tay trùng đuôi | do architect đề xuất |
+| Secret thêm | file `--dart-define-from-file`, thư mục `dart_defines/`, `env/` | |
+| Làn qa | `**/test/**`, `**/integration_test/**`, `**/test_driver/**`, `**/*_test.dart` | mặc định |
+| Vai được dặn | dev: theo state/routing/DI sẵn có, chạy codegen sau khi sửa class có annotation, `dart analyze`, `mounted` sau `await`; qa: không bao giờ `flutter run`, build → `adb install -r` → `am start`, simulator iOS, không `flutter install`; reviewer/security/designer: theo Flutter | `node --check`, `tsc --noEmit`, `npm audit` |
+
+Thêm stack mới: viết `detect…`, `…Defaults` và `…Guidance` trong `lib/stacks.mjs`, không đụng phần lõi.
+
 ## Lint rules chạy bằng máy (`plugins/team/scripts/guard.mjs`)
 Chỉ có tác dụng trong session manager và với các worker, **riêng G1 áp cho mọi session**. Chạy trên Claude Code và
 Gemini CLI; Codex không có hook nên các mục dưới chỉ là luật (cộng sandbox của Codex).
@@ -162,13 +183,13 @@ Gemini CLI; Codex không có hook nên các mục dưới chỉ là luật (cộ
 |---|---|
 | G1 | commit có `Co-Authored-By` / "Generated with Claude/Gemini/Codex…" (mọi session) |
 | G2 | worker ghi git; mọi vai: `push --force`, `--no-verify`, `reset --hard`, `clean -f`, `add -A/.`, `commit -a`, `stash`, `checkout .` |
-| G3 | đọc `.env*` (trừ `.env.example`), keystore, `.p12/.pem/.p8`, credentials |
+| G3 | đọc `.env*` (trừ `.env.example`), keystore, `.p12/.pem/.p8`, `key.properties`/`keystore.properties` (mật khẩu ký Android), credentials, `secret_globs` của dự án |
 | G4 | sửa tay `protected_paths` của dự án; thông báo chặn chỉ ra cách sửa đúng (`fix_via`) |
 | G5 | ghi ngoài làn của vai; manager đọc/sửa code hoặc chạy build |
-| G6 | `sudo`, `curl … \| sh`, cài global, `ln -s node_modules`, `adb monkey`, `rm -rf` thư mục không phải build/tmp |
-| G7 | push, deploy, publish, `gh pr/workflow/secret`, `adb uninstall`…: cần token duyệt 1 lần |
-| G8 | thêm dependency (`npm i <pkg>`, `pip install`, `flutter pub add`…): cần token |
-| G9 | cảnh báo khi lockfile đổi mà không có duyệt |
+| G6 | `sudo`, `curl … \| sh`, cài global (cả `flutter upgrade/channel <x>/config --…`, `dart pub global activate`, `fvm install/use`, `sdkmanager`), `ln -s node_modules`, `adb monkey`, `rm -rf` thư mục không phải build/tmp |
+| G7 | push, deploy, publish, `gh pr/workflow/secret`, `adb uninstall`, `flutter install` (gỡ app cũ trước), `shorebird release/patch`, `firebase appdistribution:…`, `flutterfire configure`…: cần token duyệt 1 lần |
+| G8 | thêm dependency (`npm i <pkg>`, `pip install`, `flutter pub add`, `fvm flutter pub add`…), **kể cả bằng cách sửa `pubspec.yaml` / `package.json`**: cần token (token của `flutter pub add dio` dùng được cho lần sửa thêm `dio`) |
+| G9 | cảnh báo khi lockfile đổi mà không có duyệt (lockfile ở gốc và sâu tới 3 cấp: `ios/Podfile.lock`, `app/pubspec.lock`) |
 | G10 | manager giao việc thiếu `TASK/RUN/TEAM/INPUTS/LIMITS/ACCEPT`, brief > 40 dòng, giao cho agent ngoài đội, giao dev khi plan chưa duyệt (cả `team.mjs worker` cũng kiểm) |
 
 Token duyệt chỉ do manager ghi **sau khi bạn đồng ý**, kèm nguyên văn lời bạn:
@@ -195,6 +216,7 @@ Token duyệt chỉ do manager ghi **sau khi bạn đồng ý**, kèm nguyên v�
 ```json
 {
   "approval": "plan",                 // plan (mặc định) | auto (dự án demo) | phase
+  "stack": { "name": "flutter", "dir": "mobile", "fvm": true, "flavors": ["dev", "prod"] },   // do init ghi
   "commands": { "test": "npm test", "build": "npm run build", "lint": "npm run lint" },
   "protected_paths": [{ "glob": "src/**", "why": "synced from web repo", "fix_via": "scripts/apply-*.mjs codemod" }],
   "lanes": { "qa": ["**/*.test.*", "tests/**"], "designer": [] },
@@ -208,7 +230,7 @@ State theo máy (session manager, token, đường dẫn knowledge) nằm ở `~
 
 ## Phát triển
 ```bash
-npm test                 # 51 test: guard G1–G10, hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
+npm test                 # 60 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
 npm run lint             # team.mjs lint (ledgers, agents, hooks)
 claude plugin validate plugins/team
 ```
@@ -220,6 +242,7 @@ Cấu trúc thư mục:
 - `scripts/team.mjs`: state, ledger, token, worker qua CLI, install, lint.
 - `scripts/guard.mjs`: hook guard (`--host claude|gemini`).
 - `scripts/lib/hosts.mjs`: mọi khác biệt giữa các agent (lệnh headless, định dạng hook, file cài đặt).
+- `scripts/lib/stacks.mjs`: mọi khác biệt giữa các stack (nhận diện, config mặc định, hướng dẫn theo vai).
 
 ## Giới hạn đã biết
 - Adapter Gemini CLI và Codex viết theo tài liệu của hai CLI này và mới được kiểm bằng CLI giả lập trong test, chưa chạy

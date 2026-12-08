@@ -268,6 +268,85 @@ test('usage: tokens per agent from the Claude transcripts of the run', () => {
   assert.match(ok('usage', '--short'), /^\$0\.230 at list price · 6 turns \(workers 1\.0 tool calls\/turn\) · dev 95% · manager 3% · qa 3% · cache misses 1$/m);
 });
 
+// ---------------------------------------------------------------- stacks: init works the project's way
+test('stacks: gradle flavors and pubspec dependencies parse', async () => {
+  const { gradleFlavors, pubspecDeps } = await import('../lib/stacks.mjs');
+  assert.deepEqual(gradleFlavors('android {\n  productFlavors {\n    dev { dimension "env" }\n    // old { }\n    prod {\n      dimension "env"\n    }\n  }\n}'), ['dev', 'prod']);
+  assert.deepEqual(gradleFlavors('android {\n  productFlavors {\n    create("staging") { dimension = "env" }\n    create("prod") {}\n  }\n}'), ['staging', 'prod']);
+  assert.deepEqual(gradleFlavors('android { defaultConfig { } }'), []);
+  const deps = pubspecDeps('name: x\ndependencies:\n  flutter:\n    sdk: flutter\n  dio: ^5.0.0\n  my_pkg:\n    path: ../my_pkg\n# c\ndev_dependencies:\n  mockito: any\nflutter:\n  assets:\n    - a/\n');
+  assert.deepEqual([...deps].sort(), ['dio', 'mockito', 'my_pkg']);
+});
+
+test('stacks: init on a Flutter repo fills the config the Flutter way; onboard and brief follow it', () => {
+  const FL = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'team-flutter-')));
+  try {
+    const put = (rel, text) => { fs.mkdirSync(path.dirname(path.join(FL, rel)), { recursive: true }); fs.writeFileSync(path.join(FL, rel), text); };
+    execFileSync('git', ['init', '-q'], { cwd: FL });
+    put('mobile/pubspec.yaml', 'name: shop\ndependencies:\n  flutter:\n    sdk: flutter\n  flutter_bloc: ^8.0.0\n  go_router: ^14.0.0\n  get_it: ^7.0.0\ndev_dependencies:\n  build_runner: ^2.4.0\n');
+    put('mobile/pubspec.lock', 'packages: {}\n');
+    put('mobile/.fvmrc', '{"flutter":"3.27.0"}\n');
+    put('mobile/lib/main.dart', 'void main() {}\n');
+    put('mobile/lib/main_dev.dart', 'void main() {}\n');
+    put('mobile/lib/models/user.g.dart', '// GENERATED CODE - DO NOT MODIFY BY HAND\n\npart of \'user.dart\';\n');
+    put('mobile/lib/models/user.freezed.dart', '// coverage:ignore-file\n// GENERATED CODE - DO NOT MODIFY BY HAND\n');
+    put('mobile/lib/di/injection.config.dart', '// GENERATED CODE - DO NOT MODIFY BY HAND\n');
+    put('mobile/lib/app.config.dart', 'const apiBase = "https://example.com";\n'); // hand-written, same double extension
+    put('mobile/l10n.yaml', 'arb-dir: lib/l10n\noutput-localization-file: app_localizations.dart\n');
+    put('mobile/lib/l10n/app_localizations.dart', 'abstract class AppLocalizations {}\n');
+    put('mobile/android/app/build.gradle', 'android {\n  productFlavors {\n    dev { dimension "env" }\n    prod { dimension "env" }\n  }\n}\n');
+    put('mobile/dart_defines/prod.json', '{"API_URL":"x"}\n');
+    put('.vscode/launch.json', '{"configurations":[{"args":["--dart-define-from-file=mobile/config/${env:FLAVOR}.json"]}]}\n');
+    put('mobile/config/dev.json', '{}\n');
+    const ENVF = { ...ENV, TEAM_PROJECT: FL };
+    const t = (...a) => { const r = spawnSync('node', [TEAM, ...a], { cwd: FL, env: ENVF, encoding: 'utf8' }); assert.equal(r.status, 0, r.stderr + r.stdout); return r.stdout; };
+
+    const o = t('init');
+    assert.match(o, /detected stack: flutter \(app in mobile\/, fvm, flavors dev\|prod, build_runner, bloc\)/);
+    const cfg = JSON.parse(fs.readFileSync(path.join(FL, '.team', 'config.json'), 'utf8'));
+    assert.equal(cfg.stack.name, 'flutter');
+    assert.equal(cfg.commands.test, 'cd mobile && fvm flutter test');
+    assert.equal(cfg.commands.install, 'cd mobile && fvm flutter pub get --enforce-lockfile');
+    assert.equal(cfg.commands.build, 'cd mobile && fvm flutter build apk --debug --flavor dev -t lib/main_dev.dart');
+    assert.equal(cfg.commands.codegen, 'cd mobile && fvm dart run build_runner build --delete-conflicting-outputs');
+    const globs = cfg.protected_paths.map((p) => p.glob);
+    assert.ok(globs.includes('mobile/**/*.g.dart'), globs.join());
+    assert.ok(globs.includes('mobile/**/*.freezed.dart'));
+    assert.ok(globs.includes('mobile/lib/di/injection.config.dart'), 'generated file kept exact');
+    assert.ok(!globs.includes('mobile/**/*.config.dart'), 'a glob must not cover the hand-written app.config.dart');
+    assert.ok(globs.includes('mobile/lib/l10n/app_localizations*.dart'));
+    assert.match(cfg.protected_paths.find((p) => p.glob === 'mobile/**/*.g.dart').fix_via, /build_runner/);
+    assert.ok(cfg.secret_globs.includes('mobile/dart_defines/**'), cfg.secret_globs.join());
+    assert.ok(cfg.secret_globs.includes('mobile/config/*.json'), cfg.secret_globs.join());
+    assert.ok(cfg.lanes.qa.includes('**/test/**'));
+    assert.match(cfg.notes, /Flavors: dev, prod/);
+
+    const qa = t('onboard', '--role', 'qa');
+    assert.match(qa, /## Stack: Flutter, app in `mobile\/`/);
+    assert.match(qa, /Never `flutter run`/);
+    assert.match(qa, /cd mobile && fvm flutter test > RUN\/logs\/test\.log/);
+    assert.match(qa, /adb install -r mobile\/build\/app\/outputs/);
+    const dev = t('onboard', '--role', 'dev');
+    assert.match(dev, /dart analyze/);
+    assert.match(dev, /cd mobile && fvm dart run build_runner build/);
+    assert.match(dev, /state bloc, routing go_router, di get_it/);
+    assert.doesNotMatch(dev, /node --check <file>/);
+    t('start', 'thêm màn hình giỏ hàng');
+    assert.match(t('brief'), /^STACK: flutter \(app in mobile\//m);
+    assert.match(t('detect'), /config\.json has stack: flutter/);
+  } finally { fs.rmSync(FL, { recursive: true, force: true }); }
+});
+
+test('stacks: a JS repo gets the JS way; detect proposes, config --from applies, bad stacks are refused', () => {
+  assert.match(ok('onboard', '--role', 'dev'), /## Stack: JS\/JavaScript \(npm\)[\s\S]*node --check <file>/);
+  assert.match(ok('brief'), /^STACK: js \(npm\)/m);
+  const prop = path.join(ROOT, '.team', 'runs', 'stack-proposal.json');
+  assert.match(ok('detect', '--out', prop), /stack: js \(npm\)/);
+  assert.equal(JSON.parse(fs.readFileSync(prop, 'utf8')).stack.name, 'js');
+  assert.match(ok('config', '--from', prop), /config updated: stack/);
+  bad(/stack\.name must be/, 'config', '--set', 'stack="cobol"');
+});
+
 test('config --set and end', () => {
   ok('config', '--set', 'approval="auto"');
   bad(/plan\|auto\|phase/, 'config', '--set', 'approval="yolo"');

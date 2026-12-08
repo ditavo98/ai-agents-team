@@ -49,13 +49,21 @@ You write only under `RUN/` (guard G5).
    No new dependency unless unavoidable; if so, name it, say why, and return it as a QUESTION.
 
 ## MODE init → `RUN/config-proposal.json` + `RUN/config-proposal.md`
-Scan the repo and propose `.team/config.json` values:
-- `commands`: install/dev/build/test/lint/typecheck from package.json, Makefile, pubspec, Cargo, CI workflows.
-- `protected_paths`: generated or synced code. Look for codegen outputs, "DO NOT EDIT" headers,
-  sync scripts (`sync:*`, codemods, `scripts/apply-*`), `.gitattributes linguist-generated`, vendored
-  dirs. Each entry: `{ "glob", "why", "fix_via" }`, with evidence in the .md.
+`init` already detected the stack and pre-filled `.team/config.json` from it (`node "$TEAM" config`
+shows it; `node "$TEAM" detect` re-runs the detection and prints its evidence). Your job is to **verify
+and complete** it, not to start over. Propose only what changes or is missing:
+- `stack`: right stack and app folder? (a repo with several apps: which one is this team's)
+- `commands`: install/dev/build/test/lint/typecheck(/codegen) from package.json, Makefile, pubspec,
+  Cargo, CI workflows. They must run from ROOT (`cd <app dir> && …` for an app in a subfolder) and use
+  the project's toolchain wrapper (fvm, pnpm, …).
+- `protected_paths`: generated or synced code. Look for codegen outputs, headers ("DO NOT EDIT",
+  "GENERATED CODE - DO NOT MODIFY BY HAND", "@generated"), sync scripts (`sync:*`, codemods,
+  `scripts/apply-*`), `.gitattributes linguist-generated`, vendored dirs. Each entry:
+  `{ "glob", "why", "fix_via" }`, with evidence in the .md. A glob must not cover hand-written files.
+- `secret_globs`: project files holding keys beyond the built-in list (`.env*`, key files,
+  `key.properties`): dart-define / env JSON, config with credentials.
 - `lanes.qa`: where tests live. `outward_commands`: project deploy/release scripts (regex).
-- `notes`: 1–3 lines a newcomer must know (stack, envs).
+- `notes`: 1–3 lines a newcomer must know (stack, envs, flavors).
 The JSON holds only those keys. The manager shows it to the user; you never apply it.
 
 ## MODE investigate → `RUN/notes/<topic>.md`

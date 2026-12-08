@@ -19,6 +19,7 @@ import {
   recordWorkerResume, knowledgeHome, knowledgeFix,
 } from './lib/common.mjs';
 import { parseCommand, writeTargets, base } from './lib/shell.mjs';
+import { pubspecDeps, packageJsonDeps } from './lib/stacks.mjs';
 import { normalizeHookInput, denyOutput, contextOutput } from './lib/hosts.mjs';
 import { lastContextTokens } from './lib/usage.mjs';
 
@@ -185,7 +186,7 @@ const READERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'grep', 'egrep',
   'vi', 'nano', 'code', 'open', 'pbcopy', 'curl', 'git', 'dotenv', 'envsubst', 'zip', 'tar', 'gpg']);
 const REGENERABLE = new Set(['node_modules', 'dist', 'build', '.next', '.nuxt', '.turbo', 'coverage', 'target', '.dart_tool',
   'Pods', 'DerivedData', '.gradle', 'out', '.cache', '.parcel-cache', '.expo', '.svelte-kit', '.vite', '__pycache__',
-  '.pytest_cache', '.mypy_cache', 'tmp', '.tmp']);
+  '.pytest_cache', '.mypy_cache', 'tmp', '.tmp', '.symlinks', 'ephemeral']);
 
 function isDepsAdd(p, w) {
   const sub = w[1] || '';
@@ -213,12 +214,22 @@ function isGlobalInstall(p, w) {
   if (p === 'go' && sub === 'install') return true;
   if (['pip', 'pip3'].includes(p) && sub === 'install' && w.includes('--user')) return true;
   if (['apt', 'apt-get', 'port', 'softwareupdate'].includes(p)) return true;
+  // Flutter toolchain: the SDK, its channel and global config are shared by every project on the machine
+  if (p === 'flutter' && (['upgrade', 'downgrade'].includes(sub) || (sub === 'channel' && w[2] && !w[2].startsWith('-'))
+    || (sub === 'config' && w.slice(2).some((a) => a.startsWith('--') && !['--list', '--machine', '--help'].includes(a))))) return true;
+  if (['flutter', 'dart'].includes(p) && sub === 'pub' && w[2] === 'global' && ['activate', 'deactivate'].includes(w[3])) return true;
+  if (p === 'fvm' && ['install', 'use', 'global', 'remove', 'destroy'].includes(sub)) return true;
+  if (p === 'sdkmanager' && !w.slice(1).every((a) => /^--(list|list_installed|version|help)$/.test(a) || a.startsWith('--sdk_root'))) return true;
   return false;
 }
 const OUTWARD = [
   [/^gh (pr (create|merge|close|edit|comment|review|ready)|release (create|upload|delete|edit)|workflow (run|enable|disable)|secret (set|delete)|variable (set|delete)|repo (create|delete|edit|rename|archive)|issue (create|comment|close|edit|delete)|run (rerun|cancel))\b/, 'GitHub write'],
   [/^gh api\b.*(\s(-X|--method)\s*(POST|PUT|PATCH|DELETE)\b|\s-[fF]\s|\s--(field|raw-field|input)\b)/i, 'GitHub API write'],
-  [/^firebase (deploy|hosting:channel:deploy|functions:delete|firestore:delete|database:(set|update|remove|push)|apps:create|auth:import)\b/, 'Firebase deploy/write'],
+  [/^firebase (deploy|hosting:channel:deploy|functions:delete|firestore:delete|database:(set|update|remove|push)|apps:create|auth:import|appdistribution:(distribute|testers:(add|remove)|group:(create|delete)))\b/, 'Firebase deploy/write/tester distribution'],
+  [/^flutterfire configure\b/, 'flutterfire configure (registers apps in the Firebase console, rewrites firebase_options.dart)'],
+  [/^shorebird (release|patch)\b|^shorebird (patches|releases)\b(?!\s+(list|info|--help)\b)/, 'Shorebird release/patch (ships code to users\' devices)'],
+  [/^flutter install\b/, 'flutter install (uninstalls the existing app first: wipes its data on the device)'],
+  [/^ios-deploy\b/, 'install on a real iOS device'],
   [/^supabase (db (push|reset)|functions deploy|secrets (set|unset)|migration repair|link)\b/, 'Supabase write'],
   [/^(vercel|netlify|wrangler|fly|flyctl|railway|heroku)\b(?!\s+(dev|login|whoami|logs|status|ls|list|inspect|help|init|link|pull|--version|-v|--help)\b)/, 'hosting deploy'],
   [/^(eas (submit|build|update)|expo publish)\b/, 'Expo/EAS build or submit'],
@@ -291,6 +302,41 @@ function checkWritePath(ctx, abs, how) {
         deny('G5', `${ctx.role} is read-only: write only your report under .team/runs/<run>/. Report problems with OWNER + FIX; never fix \`${rel}\` yourself.`);
       }
   }
+}
+
+// ---------------------------------------------------------------- G8 through file edits
+// Adding a package by editing the manifest is the same act as `flutter pub add` / `npm i <pkg>`. In Flutter it is
+// the usual way, so the guard compares the dependency names before and after the edit.
+const MANIFESTS = {
+  'pubspec.yaml': { deps: pubspecDeps, cmds: (n) => [`flutter pub add ${n}`, `dart pub add ${n}`] },
+  'package.json': { deps: packageJsonDeps, cmds: (n) => [`npm i ${n}`, `npm install ${n}`, `pnpm add ${n}`, `yarn add ${n}`, `bun add ${n}`] },
+};
+function textAfterEdit(before, tool, ti) {
+  if (tool === 'Write') return String(ti.content ?? '');
+  let t = before;
+  for (const e of tool === 'MultiEdit' ? (ti.edits || []) : [ti]) {
+    const o = String(e.old_string ?? ''); const n = String(e.new_string ?? '');
+    if (!o || !t.includes(o)) return null; // the edit itself will fail
+    t = e.replace_all ? t.split(o).join(n) : t.replace(o, () => n);
+  }
+  return t;
+}
+function checkManifest(ctx, abs, tool, ti) {
+  const m = MANIFESTS[path.basename(abs)];
+  if (!m) return;
+  let before = '';
+  try { before = fs.readFileSync(abs, 'utf8'); } catch { /* new file */ }
+  const after = textAfterEdit(before, tool, ti);
+  if (after == null) return;
+  const was = before ? m.deps(before) : new Set();
+  const now = m.deps(after);
+  if (!was || !now) return; // unparsable JSON: leave it to the tools
+  const added = [...now].filter((d) => !was.has(d));
+  if (!added.length) return;
+  const names = added.join(' ');
+  const rel = relToRoot(ctx.root, abs) ?? abs;
+  needToken(ctx, 'deps', 'G8', [`${rel}: +${added.join(' +')}`, ...m.cmds(names)].join(' | '),
+    `Editing ${rel} adds ${added.length > 1 ? 'dependencies' : 'a dependency'} (${names}), the same as installing ${added.length > 1 ? 'them' : 'it'} (state why the library is needed).`);
 }
 
 // ---------------------------------------------------------------- PreToolUse: Bash
@@ -407,7 +453,11 @@ function pre(input) {
   if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(tool)) {
     if (!ctx.team) return;
     const fp = ti.file_path || ti.notebook_path;
-    if (fp) checkWritePath(ctx, path.resolve(ctx.cwd, fp), tool);
+    if (fp) {
+      const abs = path.resolve(ctx.cwd, fp);
+      checkWritePath(ctx, abs, tool);
+      if (tool !== 'NotebookEdit') checkManifest(ctx, abs, tool, ti);
+    }
     return;
   }
   if (tool === 'Agent' || tool === 'Task') return checkDispatch(ctx, ti);
@@ -416,9 +466,26 @@ function pre(input) {
 // G9: lockfile watch around package-manager commands
 const LOCKS = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock', 'Podfile.lock', 'pubspec.lock', 'Cargo.lock', 'poetry.lock', 'uv.lock', 'Gemfile.lock', 'composer.lock', 'go.sum'];
 const lockSnap = (sid) => path.join(stateDir(), 'locks', `${String(sid).replace(/[^\w.-]/g, '_')}.json`);
+const LOCK_SKIP = new Set([...REGENERABLE, '.git', '.team', 'vendor']);
+/** Lockfiles at the root and up to 3 folders down (ios/Podfile.lock, apps/shop/pubspec.lock, apps/shop/ios/Podfile.lock). */
+function findLocks(root, maxDepth = 3, budget = { dirs: 3000 }) {
+  const found = [];
+  const walk = (rel, depth) => {
+    if (--budget.dirs < 0) return;
+    let ents = [];
+    try { ents = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isFile() && LOCKS.includes(e.name)) found.push(r);
+      else if (e.isDirectory() && depth < maxDepth && !LOCK_SKIP.has(e.name) && !e.name.startsWith('.')) walk(r, depth + 1);
+    }
+  };
+  walk('', 0);
+  return found;
+}
 function hashLocks(root) {
   const out = {};
-  for (const f of LOCKS) {
+  for (const f of findLocks(root)) {
     try { out[f] = crypto.createHash('sha1').update(fs.readFileSync(path.join(root, f))).digest('hex'); } catch { /* absent */ }
   }
   return out;
@@ -513,7 +580,8 @@ function post(input) {
   const recent = readJSON(approvalsFile(snap.root), []).some((t) => t.kind === 'deps' && t.used_at && Date.now() - Date.parse(t.used_at) < 15 * 60 * 1000);
   if (recent) return;
   process.stdout.write(contextOutput(HOST, 'PostToolUse', `[team guard G9] ${changed.join(', ')} changed without an approved dependency change. `
-    + 'Restore the lockfile (`git checkout -- <lockfile>` is a git write: ask the manager) and prefer `npm ci` / frozen installs. Mention it in your reply.'));
+    + 'Restore the lockfile (`git checkout -- <lockfile>` is a git write: ask the manager) and prefer frozen installs '
+    + '(`npm ci`, `pnpm install --frozen-lockfile`, `flutter pub get --enforce-lockfile`). Mention it in your reply.'));
 }
 
 const CORRECTION = /(sai rồi|không phải|đừng|sao lại|tôi đã nói|đã bảo|lại nữa|hoàn tác|bỏ đi|làm lại|không đúng|wrong|that's not|don't|I said|undo|revert)/i;

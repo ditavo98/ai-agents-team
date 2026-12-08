@@ -90,9 +90,10 @@ export const DEFAULT_CONFIG = {
   language: { user: 'vi', agents: 'en' },
   commands: { install: '', dev: '', build: '', test: '', lint: '', typecheck: '' },
   protected_paths: [], // [{ glob, why, fix_via }]
+  stack: null, // { name: flutter|js|rust|python|other, dir, … } written by init (lib/stacks.mjs); null = detect on the fly
   lanes: {
-    qa: ['**/*.test.*', '**/*.spec.*', '**/__tests__/**', 'test/**', 'tests/**', 'e2e/**',
-      'integration_test/**', '**/*_test.*', '**/test_*.py'],
+    qa: ['**/*.test.*', '**/*.spec.*', '**/__tests__/**', '**/test/**', '**/tests/**', '**/e2e/**',
+      '**/integration_test/**', '**/test_driver/**', '**/*_test.*', '**/test_*.py'],
     designer: [],
   },
   secret_globs: [],
@@ -108,6 +109,7 @@ export function loadConfig(root) {
     lanes: { ...DEFAULT_CONFIG.lanes, ...(user.lanes || {}) },
     language: { ...DEFAULT_CONFIG.language, ...(user.language || {}) },
     workers: { ...DEFAULT_CONFIG.workers, ...(user.workers || {}) },
+    stack: typeof user.stack === 'string' ? { name: user.stack, dir: '' } : (user.stack || null),
   };
 }
 
@@ -264,6 +266,7 @@ export function isTmp(abs) { return tmpDirs().some((d) => isUnder(abs, d)); }
 const SECRET_FILE_RES = [
   /(^|\/)\.env$/, /(^|\/)\.env\.(?!example$|sample$|template$|dist$|defaults$)[^/]+$/,
   /\.(jks|keystore|p12|pfx|pem|p8|mobileprovision)$/i, /(^|\/)id_(rsa|ed25519|ecdsa)(\.pub)?$/,
+  /(^|\/)(key|keystore|signing)\.properties$/i, // Android signing passwords (Flutter: android/key.properties)
   /(^|\/)credentials[^/]*\.json$/i, /(^|\/)service[-_]?account[^/]*\.json$/i,
   /(^|\/)secrets?\.(json|ya?ml|env|txt)$/i, /(^|\/)\.netrc$/, /(^|\/)\.pgpass$/,
 ];

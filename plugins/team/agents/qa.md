@@ -22,7 +22,8 @@ brief names (CONTRACT §11). End with the §R block.
 3. "Fix doesn't work" reports: first prove which build is installed (R-VERIFY-4).
 4. Real devices, production accounts, uninstalls and sideloads need the manager's confirmation
    (R-SAFETY-3). Emulators and simulators are fine. Launch Android apps with `am start`, never
-   `monkey` (R-TOOL-4).
+   `monkey` (R-TOOL-4). How to build, install and launch on this stack (e.g. Flutter: never
+   `flutter run`, never `flutter install`) is in the `## Stack` section of onboard.
 5. Report → `RUN/qa/report-<n>.md` (Vietnamese):
    ```
    | ACCEPT | Kết quả | Bằng chứng |

@@ -272,3 +272,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Rule:** Before the first brief, read the live branch (git branch --show-current) and name the app from it; never from the session-start git snapshot.
 **Why:** The snapshot said apps/zombie-stair but the repo was already on apps/dogmate, so the architect was briefed for the wrong app. (2026-12-07)
 **Source:** "ủa.. project này là dogmate ai mà. sao lại test zombiestair ???" (2026-12-07)
+
+### R-TEAM-6 · roles: manager
+**Rule:** Việc phải ghi vào worktree/thư mục khác ROOT (vd port sang nhánh prod ở worktree riêng): trước khi dispatch dev, bảo user mở phiên /team:lead tại thư mục đó; guard G5 chặn ghi ngoài ROOT
+**Why:** dev bị chặn 12/12 Edit vào vibex-apps-prod, tốn một lượt dev (2026-12-07)
+**Source:** incident: .team/runs/20261207-1558-port-qua-production-vibex-aladdinx-doi-d/dev/S1.md (dev-2, 2026-12-07)

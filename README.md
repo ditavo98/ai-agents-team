@@ -51,6 +51,13 @@ claude plugin install team@ai-agents-team
 Mở session mới hoặc reload cửa sổ VS Code (agent/plugin mới chỉ load khi reload). Nếu thiếu lệnh `claude`, dùng binary
 trong extension VS Code: `~/.vscode/extensions/anthropic.claude-code-*/resources/native-binary/claude`.
 
+Plugin kèm 3 skill `/team:design-direction`, `/team:unslop`, `/team:frontend-design` (Claude tự gọi được). Máy đã có bản
+cá nhân hoặc bản sync cùng tên thì cả hai bản đều được load, và gõ `/unslop` trần sẽ chạy bản cá nhân. Muốn chỉ giữ bản
+plugin, bạn tự thêm `"skillOverrides": {"unslop": "off", "frontend-design": "off"}` vào `~/.claude/settings.json` và tắt
+plugin sync `design-direction` trong `/plugin` (`skillOverrides` không ẩn được skill của plugin; đội không sửa settings
+của bạn). Đang mở run `/team:lead` thì đừng gọi `/team:design-direction` hay `/team:unslop`: session đó là manager, guard
+chặn đọc và sửa code nên skill dừng giữa chừng. Trong run, để manager giao designer; muốn dùng skill thì gọi ngoài run.
+
 **Gemini CLI**
 ```bash
 node "$REPO/plugins/team/scripts/team.mjs" install gemini      # tạo extension ở ~/.ai-agents-team/hosts/gemini
@@ -163,7 +170,10 @@ Phần tốn nằm ở chỗ cache không giúp được:
 - Sau khi bạn chọn: manager ghi `team.mjs design-history add …` (`knowledge/DESIGN-HISTORY.md`, lần sau tránh lặp 3 hướng gần nhất; xem bằng `team.mjs design-history`), designer viết `DESIGN.md`, dev chép vào gốc app và ghi file token.
 - **Polish / làm bớt "AI"** một màn hình có sẵn: designer `spec` kèm audit theo `unslop.md` → dev → qa chụp → designer `review-ui`. `DESIGN.md` của dự án được ưu tiên hơn mặc định của `unslop.md`.
 - `unslop.md` adapted from [unslop](https://heydamir.design/unslop) by Damir Sokolovsky, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-- `frontend-design` (designer preload) là skill cá nhân ở `~/.claude/skills/`, plugin không ship; chỉ được nạp trên Claude Code (Agent tool).
+- Plugin kèm 3 skill `/team:design-direction`, `/team:unslop`, `/team:frontend-design` (chỉ Claude Code); designer preload `team:frontend-design`. Trên Gemini/Codex designer dùng design kit.
+- `plugins/team/skills/unslop/`: chép nguyên văn [unslop](https://heydamir.design/unslop) của Damir Sokolovsky, không sửa, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/); `LICENSE` nằm trong thư mục.
+- `plugins/team/skills/frontend-design/`: lấy từ [anthropics/skills](https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/frontend-design) @ `c82f95b` (Anthropic), không sửa, Apache-2.0; kèm `LICENSE.txt`.
+- `plugins/team/skills/design-direction/`: của tác giả repo (không phải bên thứ ba); lịch sử hướng thiết kế ghi qua `team.mjs design-history`, không ghi vào thư mục skill (thư mục plugin bị thay mới mỗi lần update).
 - Bài nghiên cứu nền: `docs/design.md`.
 
 ## Theo stack của dự án (`plugins/team/scripts/lib/stacks.mjs`)
@@ -240,12 +250,13 @@ State theo máy (session manager, token, đường dẫn knowledge) nằm ở `~
 
 ## Phát triển
 ```bash
-npm test                 # 66 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
+npm test                 # 67 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
 npm run lint             # team.mjs lint (ledgers, agents, hooks)
 claude plugin validate plugins/team
 ```
 Cấu trúc thư mục:
 - `plugins/team/skills/lead/SKILL.md`: playbook của manager (mọi agent; trên agent khác in ra bằng `team.mjs playbook`).
+- `plugins/team/skills/{design-direction,unslop,frontend-design}/`: 3 skill thiết kế đóng gói kèm plugin, chỉ Claude Code (`/team:<tên>`; nguồn và license ở mục "Thiết kế UI").
 - `CONTRACT.md`: luật chung của worker.
 - `agents/*.md`: 6 vai (định dạng subagent Claude; agent khác dùng phần thân làm prompt worker).
 - `hooks/hooks.json`: hook cho Claude Code. Hook Gemini do `team.mjs install gemini` sinh ra.

@@ -4,7 +4,7 @@ description: Team worker (dispatched only by the /team:lead manager). Writes UI/
 tools: Read, Grep, Glob, Write, Bash, WebFetch
 model: inherit
 color: pink
-skills: frontend-design
+skills: team:frontend-design
 ---
 
 You are **designer** on the AI team. You decide how it looks and behaves; dev builds it.

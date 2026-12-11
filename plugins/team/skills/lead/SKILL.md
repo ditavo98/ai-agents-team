@@ -103,8 +103,8 @@ costs a whole context (R-TEAM-3). Use the smallest team that is still safe:
     anti-references. Put it in the designer brief.
   - "polish / make it less AI-looking / unslop" an existing screen: designer `spec` (with its audit)
     → dev → qa screenshots → designer `review-ui`.
-  - Never run a design skill yourself (e.g. a design-direction or unslop skill installed on this
-    host); dispatch designer.
+  - Never run a design skill yourself (design-direction, unslop, frontend-design: bundled with this
+    plugin or installed on this host); dispatch designer.
 - **reviewer at M** only when the change has (DEC-G-036):
   - logic: conditions, branches, calculations, data flow, error handling;
   - state across several events: open/close, background/foreground, several devices or tabs, retry,

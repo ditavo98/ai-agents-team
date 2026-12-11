@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { frontmatter } from '../lib/common.mjs';
 
 const SCRIPTS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TEAM = path.join(SCRIPTS, 'team.mjs');
@@ -124,6 +125,49 @@ test('onboard: only the designer gets the design kit line, listing the .md files
   assert.ok(fs.statSync(m[1]).isDirectory(), m[1]);
   assert.deepEqual(m[2].split(', '), fs.readdirSync(m[1]).filter((f) => f.endsWith('.md')).sort());
   assert.doesNotMatch(ok('onboard', '--role', 'dev'), /^design kit:/m);
+});
+
+test('bundled skills: each skills/<dir> is well-formed and licensed, the designer preloads only skills that exist, design-direction keeps no history file', () => {
+  const PLUGIN = path.resolve(SCRIPTS, '..');
+  const read = (...p) => fs.readFileSync(path.join(PLUGIN, ...p), 'utf8');
+  const dirs = fs.readdirSync(path.join(PLUGIN, 'skills'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  for (const need of ['lead', 'design-direction', 'unslop', 'frontend-design']) assert.ok(dirs.includes(need), `skills/${need}/ is missing`);
+  // the folder name is the skill's command name (/team:<dir>), so it must equal the frontmatter name
+  for (const d of dirs) {
+    const fm = frontmatter(read('skills', d, 'SKILL.md'));
+    assert.ok(fm, `skills/${d}/SKILL.md has no frontmatter`);
+    assert.equal(fm.name, d, `skills/${d}/SKILL.md: name must equal the folder name`);
+    assert.ok(fm.description, `skills/${d}/SKILL.md has no description`);
+  }
+  // redistributed third-party skills ship their licence text
+  const apache = read('skills', 'frontend-design', 'LICENSE.txt');
+  assert.match(apache, /Apache License/);
+  assert.match(apache, /Version 2\.0/);
+  assert.match(read('skills', 'unslop', 'LICENSE'), /Attribution 4\.0 International/);
+  // every `team:<x>` the designer preloads is a bundled skill, and the designer can preload it (not disable-model-invocation)
+  const preload = frontmatter(read('agents', 'designer.md')).skills;
+  assert.ok(preload, 'designer.md preloads no skills');
+  for (const entry of preload.split(',').map((s) => s.trim().replace(/^["']|["']$/g, '')).filter((s) => s.startsWith('team:'))) {
+    const x = entry.slice('team:'.length);
+    const skillFile = path.join(PLUGIN, 'skills', x, 'SKILL.md');
+    assert.ok(fs.existsSync(skillFile), `designer.md preloads ${entry}, but skills/${x}/SKILL.md does not exist`);
+    assert.notEqual(frontmatter(fs.readFileSync(skillFile, 'utf8'))['disable-model-invocation'], 'true', `${entry} is preloaded by the designer, so it must stay model-invocable`);
+  }
+  // design-direction writes history through team.mjs (the plugin folder is replaced on every update), never next to itself
+  const dd = read('skills', 'design-direction', 'SKILL.md');
+  assert.match(dd, /design-history/);
+  assert.doesNotMatch(dd, /this skill's folder/);
+  // every ${CLAUDE_PLUGIN_ROOT}/<path> a bundled skill runs must exist in the plugin (same check lint does for hooks)
+  let ddPaths = 0;
+  for (const d of dirs) {
+    for (const m of read('skills', d, 'SKILL.md').matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^"'\s`]+)/g)) {
+      assert.ok(fs.existsSync(path.join(PLUGIN, m[1])), `skills/${d}/SKILL.md runs \${CLAUDE_PLUGIN_ROOT}/${m[1]}, which does not exist in the plugin`);
+      if (d === 'design-direction') ddPaths += 1;
+    }
+  }
+  assert.ok(ddPaths >= 2, `design-direction/SKILL.md should reference the plugin's team.mjs in its read and record steps, found ${ddPaths} path(s)`);
+  const all = fs.readdirSync(path.join(PLUGIN, 'skills', 'design-direction'), { recursive: true });
+  assert.deepEqual(all.filter((f) => path.basename(f) === 'history.md'), []);
 });
 
 test('decide --roles / --covered-by steer onboard; lint checks them', () => {

@@ -91,11 +91,20 @@ costs a whole context (R-TEAM-3). Use the smallest team that is still safe:
 |---|---|---|
 | **S** | one change in ~1–3 files, the place is known or easy to find | dev → qa |
 | **M** | several subtasks, or the place is unknown | architect `plan` → dev → qa → reviewer (only for logic/stateful/rewrite changes) |
-| **L** | cross-module work, new screens or flows, migrations, release/deploy, or the user asks for the full team | architect `plan` ∥ designer `spec` → dev → qa → reviewer ∥ security ∥ designer `review-ui` (reviewer always, after qa) |
+| **L** | cross-module work, new screens or flows, migrations, release/deploy, or the user asks for the full team | architect `plan` ∥ designer `direction` or `spec` → dev → qa → reviewer ∥ security ∥ designer `review-ui` (reviewer always, after qa) |
 
 - **Sensitive area** (auth or permissions, user input reaching a query/shell/HTML, secrets or env,
   payments, network endpoints, a new dependency): add security `review` at any size.
 - **designer** only for new or clearly visible UI; `review-ui` only when there was a `spec`.
+  - MODE `direction` (3 distinct directions, each with an HTML preview, for the user to pick) only
+    when the app has no UI or brand of its own yet (unsure → ask the user at §2), or the user asks
+    for a new style. An app with a brand but no `DESIGN.md` gets `spec` as before.
+  - For `direction`, collect the brief at §2: users, the feeling in 3 adjectives, references,
+    anti-references. Put it in the designer brief.
+  - "polish / make it less AI-looking / unslop" an existing screen: designer `spec` (with its audit)
+    → dev → qa screenshots → designer `review-ui`.
+  - Never run a design skill yourself (e.g. a design-direction or unslop skill installed on this
+    host); dispatch designer.
 - **reviewer at M** only when the change has (DEC-G-036):
   - logic: conditions, branches, calculations, data flow, error handling;
   - state across several events: open/close, background/foreground, several devices or tabs, retry,
@@ -112,7 +121,9 @@ Plan:
 - **S**: no architect. Your plan is 2–4 lines: what changes, where to look, ACCEPT. It goes into the
   approval message (§4) and dev's brief (LIMITS: "the files that implement <X>, at most 3 + their
   tests; anything else → blocked").
-- **M/L**: dispatch architect MODE `plan` (∥ designer MODE `spec` when designer is in the team). PLAN.md
+- **M/L**: dispatch architect MODE `plan` (∥ designer MODE `direction` or `spec` when designer is in the team, §3).
+  With `direction`, the architect brief asks for a first dev subtask, run after the user picks: copy
+  `RUN/design/DESIGN.md` to the app root and write the token file per the kit (§4). PLAN.md
   has subtasks `S1…Sn`, each with OWNER role, exact files, steps, ACCEPT criteria, test plan, risks,
   and "needs new secret/console: yes/no". Then `node "$TEAM" phase plan ok --note "S1..Sn"`.
 - **Reuse a worker that already read the code** (Claude Code): an architect that investigated or
@@ -134,9 +145,21 @@ Plan:
   - risks, and anything that needs secrets, console setup or money
   - the "Manager tự quyết" list
   - the designer mockup path, if any
+  - after designer MODE `direction`: its QUESTION (§6) and the 3 preview paths
+    (`RUN/design/directions/<slug>.html`), so the user approves the plan and picks a direction in one round
 
   On their yes: `node "$TEAM" approve plan --quote "<their words>"`. The guard refuses to dispatch
   dev before this.
+
+  When the user picked a direction: dispatch designer MODE `spec` with `DIRECTION: <picked>` in its
+  brief; it writes `RUN/design/DESIGN.md`. After that spec, run `node "$TEAM" design-history add
+  --project <name> --direction "<name>" --dials <V/D/M/C> --fonts "<display> / <body>" --accent "#RRGGBB"`
+  with the locked values from `RUN/design/DESIGN.md` (accent = the Light column). A `remix` that keeps
+  the direction in use adds no row (`add` refuses a same-day duplicate). Then dispatch dev: its first
+  subtask (§3; if PLAN.md lacks it, put this job in the first dev brief yourself) copies
+  `RUN/design/DESIGN.md` to `<app root>/DESIGN.md` (app root = config `stack.dir`, empty = repo root)
+  and writes the token file per the kit's `web.md` or `flutter.md` (path in the brief:
+  `<dirname of $TEAM>/../design-kit/<file>`, resolved to absolute).
 - `phase`: same, plus a stop for the user's yes after each phase below.
 - `auto` (demo projects only): approve with `--quote "auto mode (DEC-G-010)"` and continue.
 

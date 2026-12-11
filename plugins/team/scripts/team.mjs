@@ -76,7 +76,8 @@ const NOT_SHARED_YET = 'Only on this machine until the ai-agents-team repo is co
 // ---------------------------------------------------------------- knowledge: loaded? shared with other machines?
 // knowledge/ is read straight from a git clone of this repo. A lesson or global decision recorded here reaches
 // other machines only after commit + push here and pull there; the team never commits on its own (DEC-G-002).
-const LEDGERS = ['RULES.md', 'DECISIONS.md'];
+const HISTORY_FILE = 'DESIGN-HISTORY.md';
+const LEDGERS = ['RULES.md', 'DECISIONS.md', HISTORY_FILE];
 function knowledgeSync() {
   const kh = knowledgeHome();
   const s = { ...kh, git: false, repo: null, changed: [], ids: [], ahead: 0, behind: 0 };
@@ -89,6 +90,13 @@ function knowledgeSync() {
   const hasHead = g('rev-parse', '--verify', '--quiet', 'HEAD').status === 0;
   for (const f of s.changed) {
     const tracked = hasHead && g('ls-files', '--error-unmatch', '--', f).status === 0;
+    if (f === HISTORY_FILE) { // table rows, not ### entries
+      const lines = tracked ? g('diff', '-U0', 'HEAD', '--', f).stdout.split('\n').filter((l) => l.startsWith('+')).map((l) => l.slice(1))
+        : readText(path.join(kh.dir, f)).split('\n');
+      const rows = lines.filter((l) => HISTORY_ROW.test(l)).length;
+      if (rows) s.ids.push(`DESIGN-HISTORY +${rows}`);
+      continue;
+    }
     const added = tracked ? g('diff', '-U0', 'HEAD', '--', f).stdout.split('\n').filter((l) => l.startsWith('+### ')).map((l) => l.slice(1)).join('\n')
       : readText(path.join(kh.dir, f));
     s.ids.push(...(added.match(/^### (R-[A-Z]+-\d+|DEC-[GP]-\d{3})\b/gm) || []).map((h) => h.slice(4)));
@@ -137,6 +145,52 @@ function cmdKnowledge() {
     out(`  git -C "${s.dir}" push`);
     out('Then on each other machine: git pull in its ai-agents-team clone (knowledge is read from there directly).');
   }
+}
+
+// ---------------------------------------------------------------- design history: directions picked across projects
+// knowledge/DESIGN-HISTORY.md, one table row per direction the user picked (DEC-P-003). The manager adds a row after
+// the user picks; designer MODE direction reads the last rows and avoids them.
+const HISTORY_TABLE = '| Date | Project | Direction | Dials (V/D/M/C) | Fonts | Accent |\n|---|---|---|---|---|---|';
+const HISTORY_HEAD = '# Design history\n\nWritten only via `team.mjs design-history add` (the manager, after the user picks a direction). '
+  + 'designer MODE direction reads the last rows (`team.mjs design-history`) and avoids the directions of the last 3.\n\n' + HISTORY_TABLE + '\n';
+const HISTORY_ROW = /^\|\s*\d{4}-\d{2}-\d{2}\s*\|/;
+const historyRows = (text) => text.split('\n').filter((l) => HISTORY_ROW.test(l));
+function cmdDesignHistory({ pos, opt }) {
+  const kh = knowledgeHome();
+  const file = kh.dir ? path.join(kh.dir, HISTORY_FILE) : null;
+  if (pos[0] === 'add') {
+    if (!kh.ok) fail(`knowledge missing (${kh.problem}). Fix: ${knowledgeFix(TEAM_BIN)}`);
+    const usage = 'design-history add --project <name> --direction "<name>" --dials 4/3/5/4 --fonts "<display> / <body>" --accent "#RRGGBB"';
+    const f = {};
+    for (const k of ['project', 'direction', 'dials', 'fonts', 'accent']) {
+      const v = typeof opt[k] === 'string' ? opt[k].trim() : '';
+      if (!v) fail(`--${k} is required. Usage: ${usage}`);
+      if (/[|\r\n]/.test(v)) fail(`--${k} must not contain "|" or a line break (it is a table cell).`);
+      f[k] = v;
+    }
+    if (!/^(10|[1-9])(\/(10|[1-9])){3}$/.test(f.dials)) fail('--dials must be V/D/M/C, each 1-10, e.g. 4/3/5/4');
+    if (!/^#[0-9A-Fa-f]{6}$/.test(f.accent)) fail('--accent must be a hex colour #RRGGBB, e.g. #D9683A');
+    checkNoSecret(f);
+    const text = readText(file).trim() ? readText(file) : HISTORY_HEAD;
+    const date = today();
+    const cells = (l) => l.split('|').slice(1, -1).map((c) => c.trim());
+    if (historyRows(text).some((l) => { const c = cells(l); return c[0] === date && c[1] === f.project && c[2] === f.direction; })) {
+      fail(`${date} · ${f.project} · ${f.direction} is already in ${file}`);
+    }
+    fs.writeFileSync(file, text.replace(/\n*$/, '\n') + `| ${date} | ${f.project} | ${f.direction} | ${f.dials} | ${f.fonts} | ${f.accent} |\n`);
+    out(`design history +1 → ${file}`);
+    out(NOT_SHARED_YET);
+    return;
+  }
+  if (pos.length) fail('Usage: design-history [--last N] | design-history add --project … (see help)');
+  if (opt.last !== undefined && !/^[1-9]\d*$/.test(String(opt.last))) fail('--last takes a whole number ≥ 1');
+  const n = opt.last === undefined ? 3 : Number(opt.last);
+  if (!kh.ok) { out(`WARNING: shared knowledge missing (${kh.problem}): no design history to avoid. Fix: ${knowledgeFix(TEAM_BIN)}`); return; }
+  const rows = historyRows(readText(file));
+  if (!rows.length) { out('(no design history yet)'); return; }
+  out(`design history: last ${Math.min(n, rows.length)} of ${rows.length}, old → new (${file})`);
+  out(HISTORY_TABLE);
+  for (const l of rows.slice(-n)) out(l);
 }
 
 function addGitExclude(root, lines) {
@@ -733,6 +787,11 @@ function cmdOnboard({ opt }) {
     out(`protected (never hand-edit): ${(cfg.protected_paths || []).map((p) => (typeof p === 'string' ? p : `${p.glob}${p.fix_via ? ` → fix via ${p.fix_via}` : ''}`)).join(' · ') || '(none)'}`);
     if (role === 'qa') out(`your write lane: ${(cfg.lanes.qa || []).join(', ')} + .team/runs/**`);
     if (role === 'designer') out(`your write lane: .team/runs/**/design/** ${(cfg.lanes.designer || []).join(', ')}`);
+    if (role === 'designer') {
+      const kit = path.join(PLUGIN_ROOT, 'design-kit');
+      const files = isDir(kit) ? fs.readdirSync(kit).filter((f) => f.endsWith('.md')).sort() : [];
+      out(`design kit: ${kit} (${files.join(', ') || 'missing'}). Read them; if your host cannot read outside the project, use cat. History: node "${TEAM_BIN}" design-history`);
+    }
     if (cfg.notes) out(`notes: ${cfg.notes}`);
   }
   // how this team works on THIS stack (Flutter, JS, …): one section, from lib/stacks.mjs
@@ -1143,6 +1202,8 @@ decide --scope project|global --topic t --decision --why --how --source --by use
 decisions [--grep re] [--scope global|project] [--status active] [--run] [--full]
 lesson add --scope global|project --group G --roles all|dev,qa --rule --why --source
 rules [--role r] [--full]
+design-history [--last 3]                directions picked lately across projects, old → new (designer avoids them)
+design-history add --project p --direction "<name>" --dials 4/3/5/4 --fonts "<display> / <body>" --accent "#RRGGBB"   (manager, after the user picks)
 onboard --role <role>                    what a worker reads first (CONTRACT + rules + config + decisions)
 lint                                     check ledgers, agents, hooks, project config`;
 
@@ -1150,7 +1211,7 @@ const CMDS = {
   setup: cmdSetup, knowledge: cmdKnowledge, init: cmdInit, detect: cmdDetect, config: cmdConfig, start: cmdStart, resume: cmdResume, end: cmdEnd, brief: cmdBrief,
   'brief-template': cmdBriefTemplate, plan: cmdPlan, usage: cmdUsage, phase: cmdPhase, set: cmdSet, agent: cmdAgent, question: cmdQuestion,
   answer: cmdAnswer, approve: cmdApprove, approvals: cmdApprovals, decide: cmdDecide, decisions: cmdDecisions,
-  lesson: cmdLesson, rules: cmdRules, onboard: cmdOnboard, lint: cmdLint,
+  lesson: cmdLesson, rules: cmdRules, 'design-history': cmdDesignHistory, onboard: cmdOnboard, lint: cmdLint,
   worker: cmdWorker, wait: cmdWait, workers: cmdWorkers, kill: cmdKill, playbook: cmdPlaybook, install: cmdInstall,
 };
 const [cmd, ...rest] = process.argv.slice(2);

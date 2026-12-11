@@ -1,7 +1,7 @@
 {
   "name": "ai-agents-team",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "AI team for coding agents (Claude Code, Gemini CLI, Codex, others): /team:lead manager + role-locked workers, guard hooks, shared rules and decisions",
   "type": "module",
   "scripts": {

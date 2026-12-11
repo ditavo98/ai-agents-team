@@ -109,12 +109,21 @@ test('onboard prints contract, role rules, config and only the decisions that ro
   // decisions restating a rule in force (DEC-G-001 ~ R-GIT-1) or meant for other roles (DEC-G-026) are skipped
   assert.doesNotMatch(o, /DEC-G-001/);
   assert.doesNotMatch(o, /DEC-G-026/);
-  assert.match(o, /^- DEC-G-014 /m);
+  assert.match(o, /^- DEC-G-033 /m);
   assert.match(o, /^- DEC-P-003 /m); // project decisions without Roles reach every role
   assert.match(o, /more decisions are for other roles/);
   // covered by a rule this role does not have (R-SCOPE-3 is dev's) → still shown
   assert.match(ok('onboard', '--role', 'reviewer'), /^- DEC-G-005 /m);
   assert.doesNotMatch(ok('onboard', '--role', 'dev'), /DEC-G-005/);
+});
+
+test('onboard: only the designer gets the design kit line, listing the .md files of the real kit folder', () => {
+  const o = ok('onboard', '--role', 'designer');
+  const m = /^design kit: (.+?) \(([^)]*)\)\. Read them; if your host cannot read outside the project, use cat\. History: node ".*team\.mjs" design-history$/m.exec(o);
+  assert.ok(m, o);
+  assert.ok(fs.statSync(m[1]).isDirectory(), m[1]);
+  assert.deepEqual(m[2].split(', '), fs.readdirSync(m[1]).filter((f) => f.endsWith('.md')).sort());
+  assert.doesNotMatch(ok('onboard', '--role', 'dev'), /^design kit:/m);
 });
 
 test('decide --roles / --covered-by steer onboard; lint checks them', () => {
@@ -143,6 +152,33 @@ test('set size / phase --next show up in brief', () => {
   assert.match(b, /NEXT: show the plan/);
 });
 
+test('design-history: empty, add, last N old → new; bad or duplicate rows refused', () => {
+  const file = path.join(K, 'DESIGN-HISTORY.md');
+  fs.rmSync(file, { force: true }); // K is a copy of the live knowledge/: start without its real rows; add recreates the header
+  assert.equal(ok('design-history').trim(), '(no design history yet)');
+  const add = (project, direction, ...more) => ['design-history', 'add', '--project', project, '--direction', direction,
+    '--dials', '4/3/5/4', '--fonts', 'Fraunces / Nunito Sans', '--accent', '#D9683A', ...more];
+  assert.match(ok(...add('demo', 'Soft organic')), /^design history \+1 → .*DESIGN-HISTORY\.md\nOnly on this machine until/);
+  const day = new Date().toISOString().slice(0, 10);
+  assert.ok(fs.readFileSync(file, 'utf8').endsWith(`|---|---|---|---|---|---|\n| ${day} | demo | Soft organic | 4/3/5/4 | Fraunces / Nunito Sans | #D9683A |\n`));
+  for (const d of ['Brutalist', 'Quiet luxury', 'Calm utility']) ok(...add('demo', d));
+  const last = ok('design-history', '--last', '3');
+  assert.match(last, /last 3 of 4, old → new/);
+  assert.match(last, /^\| Date \| Project \| Direction/m);
+  assert.doesNotMatch(last, /Soft organic/);
+  assert.match(last, /\| Brutalist \|[\s\S]*\| Quiet luxury \|[\s\S]*\| Calm utility \|/);
+  assert.equal(ok('design-history'), last); // default --last 3
+  const before = fs.readFileSync(file, 'utf8');
+  bad(/already in/, ...add('demo', 'Soft organic'));
+  bad(/--dials/, ...add('demo', 'Neon', '--dials', '4/3/5'));
+  bad(/--dials/, ...add('demo', 'Neon', '--dials', '0/3/5/4'));
+  bad(/--accent/, ...add('demo', 'Neon', '--accent', 'red'));
+  bad(/"\|"/, ...add('a|b', 'Neon'));
+  bad(/--fonts is required/, 'design-history', 'add', '--project', 'demo', '--direction', 'Neon', '--dials', '4/3/5/4', '--accent', '#D9683A');
+  bad(/secret/, ...add('demo', 'Neon', '--fonts', 'sk-ant-abcdefghijklmnopqrstuvwxyz / Inter'));
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+});
+
 test('knowledge: a missing home is loud everywhere', () => {
   const miss = { ...ENV, TEAM_KNOWLEDGE: path.join(HOME, 'not-mounted') };
   const with_ = (...args) => spawnSync('node', [TEAM, ...args], { cwd: ROOT, env: miss, encoding: 'utf8' });
@@ -155,12 +191,16 @@ test('knowledge: a missing home is loud everywhere', () => {
   const k = with_('knowledge');
   assert.equal(k.status, 1);
   assert.match(k.stdout, /knowledge: MISSING/);
+  const h = with_('design-history');
+  assert.equal(h.status, 0);
+  assert.match(h.stdout, /WARNING: shared knowledge missing/);
+  assert.notEqual(with_('design-history', 'add', '--project', 'p', '--direction', 'd', '--dials', '4/3/5/4', '--fonts', 'a / b', '--accent', '#000000').status, 0);
 });
 
 test('knowledge: lessons not committed or pushed are listed, with the commands to share them', () => {
   assert.match(ok('knowledge'), /not a git repo/);
   const git = (...a) => execFileSync('git', ['-C', K, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...a], { encoding: 'utf8' });
-  git('init', '-q'); git('add', 'RULES.md', 'DECISIONS.md'); git('commit', '-qm', 'base');
+  git('init', '-q'); git('add', 'RULES.md', 'DECISIONS.md', 'DESIGN-HISTORY.md'); git('commit', '-qm', 'base');
   assert.match(ok('knowledge'), /no upstream branch/);
   assert.match(ok('brief'), /KNOWLEDGE: out of sync .*no upstream branch/);
   const remote = path.join(HOME, 'shared.git');
@@ -180,6 +220,14 @@ test('knowledge: lessons not committed or pushed are listed, with the commands t
   git('add', 'RULES.md'); git('commit', '-qm', 'lesson');
   assert.match(ok('knowledge'), /1 commit\(s\) not pushed/);
   git('push', '-q');
+  assert.match(ok('knowledge'), /in sync/);
+  // a design-history row is listed like a lesson, as "DESIGN-HISTORY +N"
+  ok('design-history', 'add', '--project', 'shop', '--direction', 'Editorial', '--dials', '6/4/3/7', '--fonts', 'Fraunces / Nunito Sans', '--accent', '#1F6FEB');
+  const h = ok('knowledge');
+  assert.match(h, /uncommitted DESIGN-HISTORY \+1\b/);
+  assert.match(h, /git -C ".*" add DESIGN-HISTORY\.md\n/);
+  assert.match(ok('brief'), /KNOWLEDGE: out of sync .*not committed: DESIGN-HISTORY \+1/);
+  git('add', 'DESIGN-HISTORY.md'); git('commit', '-qm', 'design history'); git('push', '-q');
   assert.match(ok('knowledge'), /in sync/);
 });
 

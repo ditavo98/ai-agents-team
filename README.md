@@ -9,7 +9,7 @@ Chạy được trên **Claude Code, Gemini CLI, Codex (GPT)**, và agent bất 
 | architect | đọc code, viết PLAN (subtask, file, tiêu chí nghiệm thu) | sửa code |
 | dev | code đúng subtask, diff nhỏ nhất | git write, sửa ngoài phạm vi, thêm lib chưa duyệt |
 | qa | chạy test/build, viết test, báo PASS/FAIL/CHƯA CHẠY | sửa code sản phẩm |
-| designer | spec UI + mockup HTML để bạn duyệt, soát UI | sửa code sản phẩm, chạy lệnh sinh/ghi file (DEC-G-037) |
+| designer | spec UI + mockup HTML để bạn duyệt, 3 hướng thiết kế (MODE direction), audit UI kiểu AI, soát UI | sửa code sản phẩm, chạy lệnh sinh/ghi file (DEC-G-037) |
 | reviewer | soát logic của diff sau qa (bug logic, hành vi bị mất), chỉ ra OWNER + FIX | sửa, chạy lệnh sinh/ghi file (DEC-G-037) |
 | security | soát secrets, auth, injection, dependency | sửa, chạy lệnh sinh/ghi file (DEC-G-037) |
 
@@ -17,7 +17,7 @@ Kèm theo:
 - **Làm theo stack của dự án**: `init` tự nhận ra dự án là Flutter, JS, Rust hay Python và đặt quy trình theo đó
   (lệnh, file sinh tự động cần khoá, file secret, chỗ viết test, hướng dẫn riêng cho từng vai). Xem mục "Theo stack".
 - **Lint rules** chặn bằng máy (hook `guard.mjs`, G1–G10).
-- **Luật phán đoán** rút từ lỗi cũ (`knowledge/RULES.md`, 51 luật).
+- **Luật phán đoán** rút từ lỗi cũ (`knowledge/RULES.md`, 54 luật).
 - **Sổ quyết định** (`knowledge/DECISIONS.md` + `.team/DECISIONS.md` mỗi dự án), để không hỏi lại điều đã chốt.
 
 Phần lõi (`team.mjs`, playbook, CONTRACT, 6 vai, `knowledge/`) giống nhau trên mọi agent. Khác biệt giữa các agent
@@ -157,6 +157,15 @@ Phần tốn nằm ở chỗ cache không giúp được:
 **Model:** qa và security chạy Sonnet (`model: sonnet` trong file agent); designer khi soát UI được giao với
 `model: "sonnet"`; architect, dev, reviewer dùng model của manager.
 
+### Thiết kế UI (designer)
+- **Design kit** `plugins/team/design-kit/` (`directions.md`, `web.md`, `flutter.md`, `unslop.md`): file thường, designer đọc theo đường dẫn `onboard` in ra, nên chạy trên mọi agent.
+- **MODE `direction`** (app chưa có giao diện/brand riêng, hoặc bạn đòi đổi phong cách): 3 hướng khác hẳn nhau, mỗi hướng một preview HTML; bạn chọn cùng lúc duyệt plan.
+- Sau khi bạn chọn: manager ghi `team.mjs design-history add …` (`knowledge/DESIGN-HISTORY.md`, lần sau tránh lặp 3 hướng gần nhất; xem bằng `team.mjs design-history`), designer viết `DESIGN.md`, dev chép vào gốc app và ghi file token.
+- **Polish / làm bớt "AI"** một màn hình có sẵn: designer `spec` kèm audit theo `unslop.md` → dev → qa chụp → designer `review-ui`. `DESIGN.md` của dự án được ưu tiên hơn mặc định của `unslop.md`.
+- `unslop.md` adapted from [unslop](https://heydamir.design/unslop) by Damir Sokolovsky, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- `frontend-design` (designer preload) là skill cá nhân ở `~/.claude/skills/`, plugin không ship; chỉ được nạp trên Claude Code (Agent tool).
+- Bài nghiên cứu nền: `docs/design.md`.
+
 ## Theo stack của dự án (`plugins/team/scripts/lib/stacks.mjs`)
 `init` đọc repo, nhận stack rồi ghi `stack` cùng các giá trị mặc định vào `.team/config.json`. `team.mjs detect` chạy lại
 bước nhận diện mà không đổi gì (`--out f.json` để áp bằng `config --from f.json`). Dự án đã `init` từ trước mà chưa có
@@ -231,7 +240,7 @@ State theo máy (session manager, token, đường dẫn knowledge) nằm ở `~
 
 ## Phát triển
 ```bash
-npm test                 # 60 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
+npm test                 # 66 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
 npm run lint             # team.mjs lint (ledgers, agents, hooks)
 claude plugin validate plugins/team
 ```

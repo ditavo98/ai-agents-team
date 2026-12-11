@@ -76,6 +76,8 @@ test('gemini: a worker role comes from TEAM_ROLE (set by team.mjs worker)', () =
   gDenies(gTool('write_file', { file_path: abs('src/app.ts'), content: 'x' }, rev), 'G5');
   gDenies(gTool('replace', { file_path: abs('src/app.ts'), old_string: 'a', new_string: 'b' }, rev), 'G5');
   gAllows(gTool('write_file', { file_path: path.join(RUN(), 'review', 'review-1.md'), content: 'x' }, rev));
+  gDenies(gTool('run_shell_command', { command: 'flutter gen-l10n' }, rev), 'G5');
+  gAllows(gTool('run_shell_command', { command: 'git diff -- src/app.ts' }, rev));
   gDenies(gTool('read_file', { absolute_path: abs('.env') }, dev), 'G3');
   gDenies(gTool('run_shell_command', { command: 'cat .env', dir_path: 'src/..' }, dev), 'G3');
 });

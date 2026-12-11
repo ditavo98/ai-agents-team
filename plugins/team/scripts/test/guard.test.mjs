@@ -106,6 +106,31 @@ test('G4 protected paths cannot be hand-edited', () => {
   denies(bash('dev', 'echo x > src/generated/api.ts'), 'G4');
   allows(pre('w', 'team:dev', 'Edit', { file_path: abs('src/app.ts') }));
 });
+test('G4/G5 see every shell write form (sed -E/-n, gsed, in-place awk/yq/perl/ruby, sort -o, dd, curl/wget, patch, unzip, tar, ed, cp/mv/rsync into a folder)', () => {
+  const forms = (f, d) => [`sed -Ei 's/a/b/' ${f}`, `sed -ni 's/a/b/p' ${f}`, `sed --in-place=.bak 's/a/b/' ${f}`, `awk -i inplace '{print}' ${f}`,
+    `yq -i '.a = 1' ${f}`, `sort -o ${f} in.txt`, `dd if=/dev/zero of=${f}`, `curl -sSLo ${f} https://example.com/x`, `curl --output=${f} https://example.com/x`,
+    `wget -qO ${f} https://example.com/x`, `patch -o ${f} a.ts x.diff`, `unzip x.zip -d ${d}`, `tar -xzf x.tgz -C ${d}`, `ed ${f}`,
+    `perl -0pi -e 's/a/b/g' ${f}`, `perl -0777pi -e 's/a/b/' ${f}`, `ruby -pi -e 'x' ${f}`, `ruby -i -pe 'x' ${f}`, `gsed -i 's/a/b/' ${f}`];
+  for (const c of forms('src/generated/x.ts', 'src/generated/sub')) denies(bash('dev', c), 'G4');
+  for (const c of forms('src/app.ts', 'src')) denies(bash('reviewer', c), 'G5');
+  // archives and patches write files we cannot name: the current folder counts
+  for (const c of ['tar xzf x.tgz', 'unzip x.zip', 'patch -p1 < .team/runs/x/fix.diff']) denies(bash('reviewer', c), 'G5');
+  allows(bash('dev', "sed -Ei 's/a/b/' src/app.ts"));
+  allows(bash('qa', 'sort -o .team/runs/x/out.txt in.txt'));
+  allows(bash('reviewer', 'unzip -l x.zip'));
+  allows(bash('reviewer', 'tar -tzf x.tgz'));
+  // printing to stdout writes nothing (tar -O/--to-stdout, unzip -c, patch -v/--version/--help); writes in the project stay caught
+  for (const c of ['tar -xOzf a.tgz x | head', 'tar -xzOf a.tgz x', 'tar --to-stdout -xf a.tar x', 'tar xzOf a.tgz x', 'unzip -c a.zip x | head', 'patch -v', 'patch --help', 'patch --version']) allows(bash('qa', c));
+  for (const c of ['tar -xzf a.tgz', 'tar -xzfO a.tgz', 'unzip a.zip', 'tar -xOf a.tgz > src/x']) denies(bash('qa', c), 'G5');
+  // into a folder (`/` at the end, or an existing folder): the files land at DIR/<name>, and `-t DIR` names the destination
+  for (const c of ['cp x src/generated/', 'cp x src/generated', 'cp -t src/generated x', 'rsync -a x/ src/generated/']) denies(bash('dev', c), 'G4');
+  allows(bash('dev', 'cp a.txt src/'));
+  allows(bash('dev', 'cp a.txt src'));
+  allows(bash('qa', 'cp sample.json test/')); // test/sample.json is in qa's lane; the folder `test` itself is not
+  denies(bash('reviewer', 'cp --target-directory=src x'), 'G5');
+  // a switch taking the rest of the word is not in-place (`-Ilib`, `-MList::Util`)
+  allows(bash('qa', "perl -Ilib -MList::Util=sum -e 'print 1' src/app.ts"));
+});
 
 // ---------------------------------------------------------------- G5
 test('G5 lanes per role', () => {
@@ -121,6 +146,55 @@ test('G5 lanes per role', () => {
   denies(pre('w', 'team:dev', 'Write', { file_path: '/etc/hosts' }), 'G5');
   allows(pre('w', 'team:dev', 'Write', { file_path: path.join(os.tmpdir(), 'scratch.txt') }));
   allows(bash('qa', 'npm test > .team/runs/x/logs/test.log 2>&1'));
+});
+test('G5 reviewer/security/designer never generate or write through commands', () => {
+  // the R17 incident: gen-l10n ignores --output-dir when l10n.yaml exists and rewrites lib/l10n/
+  const r = bash('reviewer', 'flutter gen-l10n --output-dir /private/tmp/x');
+  denies(r, 'G5');
+  assert.match(r.reason, /reviewer .*DEC-G-037.*flutter gen-l10n --output-dir/);
+  assert.match(r.reason, /Run only reading commands and the static checks of your onboard Stack section; if a check needs this command, mark it chưa chạy and leave it to qa\./);
+  for (const c of ['cd app && fvm flutter gen-l10n', 'dart run build_runner build', 'npm run build', 'npm test', 'npm ci', 'npx prisma generate',
+    'make l10n', './tool/gen.sh', 'node scripts/sync.mjs', 'bash -c "flutter pub get"', 'for f in a; do flutter gen-l10n; done',
+    'npx eslint --fix src', 'dart format lib', 'tsc', 'for f in a; do fvm flutter gen-l10n; done', 'for f in a; do bash -c "flutter pub get"; done',
+    '(cd app && flutter gen-l10n)', '(flutter gen-l10n)']) denies(bash('reviewer', c), 'G5');
+  denies(bash('security', 'npm audit fix'), 'G5');
+  denies(bash('designer', 'flutter gen-l10n'), 'G5');
+  denies(bash('designer', 'npm run dev'), 'G5');
+  // reading commands and static checks stay allowed
+  for (const c of ['git diff -W -- src/app.ts', 'grep -rn "foo" src', "sed -n '1,40p' src/app.ts", 'node --check src/a.mjs', 'node -e "console.log(1)"',
+    `node "${TEAM}" plan --all`, 'dart analyze lib', 'cd app && fvm dart analyze lib', 'flutter analyze', 'npx tsc --noEmit -p .', 'npx eslint src',
+    'dart format --output=none --set-exit-if-changed lib/a.dart', 'for f in a.mjs; do node --check "$f"; done', '(flutter analyze)']) allows(bash('reviewer', c));
+  denies(bash('reviewer', 'npm run lint -- src/app.ts'), 'G5');
+  team('config', '--set', 'commands.lint="npm run lint"');
+  allows(bash('reviewer', 'npm run lint -- src/app.ts'));
+  denies(bash('reviewer', 'npm run lint -- --fix'), 'G5');
+  denies(bash('reviewer', 'npm run lint -- --fix=true'), 'G5');
+  denies(bash('reviewer', 'npm run lint -- --write=src/app.ts'), 'G5');
+  // a task runner's configured lint matches exactly: extra words are more targets
+  team('config', '--set', 'commands.lint="make lint"');
+  allows(bash('reviewer', 'make lint'));
+  denies(bash('reviewer', 'make lint build'), 'G5');
+  team('config', '--set', 'commands.lint="turbo run lint"');
+  denies(bash('reviewer', 'turbo run lint build'), 'G5');
+  team('config', '--set', 'commands.lint=""');
+  // dependency audits: reading forms of each ecosystem, never their fix modes
+  for (const c of ['pnpm audit --fix', 'npm audit --fix', 'yarn audit --fix', 'cargo audit fix']) denies(bash('security', c), 'G5');
+  for (const c of ['composer audit', 'yarn npm audit', 'dotnet list package --vulnerable', 'poetry show --outdated']) allows(bash('security', c));
+  // wrappers around a generator, shells reading commands from stdin, sourced scripts
+  for (const c of ['timeout 60 flutter gen-l10n', 'gtimeout 60 npm test', 'nice -n 10 flutter gen-l10n', 'env -u FOO flutter gen-l10n',
+    'env -C src flutter gen-l10n', 'env -S "flutter gen-l10n"', 'xcrun flutter gen-l10n', 'xcrun xcodebuild build', 'arch -arm64 flutter gen-l10n',
+    'stdbuf -o0 flutter gen-l10n', 'watch flutter gen-l10n', 'setsid flutter gen-l10n', "bash <<'EOF'\nflutter gen-l10n\nEOF",
+    "bash -s <<'EOF'\nflutter gen-l10n\nEOF", 'cat tool/gen.sh | sh', 'echo flutter gen-l10n | bash', 'source tool/gen.sh', '. ./tool/gen.sh',
+  ]) denies(bash('reviewer', c), 'G5');
+  for (const c of ['timeout 60 flutter analyze', "bash <<'EOF'\ngit status\nEOF", 'xcrun --show-sdk-path']) allows(bash('reviewer', c));
+  allows(bash('security', 'npm audit --omit=dev > .team/runs/x/logs/audit.log 2>&1'));
+  allows(bash('security', 'flutter pub outdated'));
+  allows(bash('designer', 'grep -rn "ThemeData(" lib'));
+  // other roles keep running builds, tests and generators
+  allows(bash('qa', 'npm test'));
+  allows(bash('qa', 'flutter gen-l10n'));
+  allows(bash('architect', 'npm test'));
+  allows(bash('dev', 'dart run build_runner build'));
 });
 test('G5 the manager only manages', () => {
   denies(pre(MGR, null, 'Edit', { file_path: abs('src/app.ts') }), 'G5');
@@ -171,6 +245,44 @@ test('G8 new dependencies need approval', () => {
   denies(bash('dev', 'flutter pub add http'), 'G8');
   allows(bash('dev', 'npm ci'));
   allows(bash('dev', 'npm install'));
+});
+test('G2/G6/G8 see the command behind shell keywords, subshells and wrappers', () => {
+  denies(bash('dev', 'if true; then npm install lodash; fi'), 'G8');
+  denies(bash('dev', 'timeout 60 npm install x'), 'G8');
+  denies(bash('dev', 'timeout 60 npm i -g x'), 'G6');
+  denies(bash('dev', 'while true; do git push; done'), 'G2');
+  denies(bash('dev', '(git commit -m x)'), 'G2');
+  denies(bash('qa', 'if true; then sudo ls; fi'), 'G6');
+  allows(bash('dev', 'if [ -f a ]; then cat a; fi'));
+  allows(bash('dev', 'for f in a b; do git diff -- "$f"; done'));
+});
+test('the last command of a subshell keeps every deny check; Object.prototype names never make the guard fail open', () => {
+  const errLog = () => { try { return fs.readFileSync(path.join(HOME, '.ai-agents-team', 'state', 'guard-errors.log'), 'utf8'); } catch { return ''; } };
+  const errs = errLog();
+  // `)` stuck to the last word
+  denies(bash('dev', '(cd src && cat ../android/key.properties)'), 'G3');
+  denies(bash('dev', '(true; cat android/key.properties)'), 'G3');
+  denies(bash('dev', '(echo KEY=x > android/key.properties)'), 'G3'); // and to a redirect target
+  // the `)` closes the subshell: `status)` is no git write, `build)` no unknown folder
+  for (const who of ['dev', 'qa', 'reviewer']) allows(bash(who, '(cd app && git status)'));
+  allows(bash('dev', '(cd app && rm -rf build)'));
+  allows(bash('dev', '(true; rm -rf build)'));
+  denies(bash('dev', 'if true; then git commit -m "x Co-Authored-By: a"; fi'), 'G1');
+  denies(bash('plain', 'if true; then git commit -m "x Co-Authored-By: a"; fi'), 'G1');
+  // `constructor`, `valueOf`, `__proto__` are not wrappers
+  denies(bash('dev', 'constructor -x; git push origin main'), 'G2');
+  denies(bash('dev', 'valueOf -x; npm install lodash'), 'G8');
+  denies(bash('qa', '__proto__ -v && npm install lodash'), 'G8');
+  denies(bash('reviewer', 'constructor -x; flutter gen-l10n'), 'G5');
+  // an approval check the parsed segment missed (`then`) is asked on the command behind it; one it matched is not asked twice
+  denies(bash('dev', 'brew upgrade'), 'G6');
+  denies(bash('dev', '(true; brew upgrade)'), 'G6');
+  denies(bash('dev', 'if true; then brew upgrade; fi'), 'G6');
+  // (a `tools` token: a used `deps` token would silence the G9 tests below for 15 minutes)
+  team('approve', 'tools', '--match', 'brew install jq', '--quote', 'ok');
+  allows(bash('dev', '(true; brew install jq)'));
+  denies(bash('dev', '(true; brew install jq)'), 'G6'); // the one token is used up
+  assert.equal(errLog(), errs, 'the guard hit an internal error');
 });
 
 // ---------------------------------------------------------------- G9
@@ -252,7 +364,7 @@ test('hooks record Claude subagents: dispatch → running, SubagentStop → STAT
   // SubagentStop before any dispatch record: key from the brief in the subagent transcript
   const tp = path.join(HOME, 'agent-dev-9.jsonl');
   fs.writeFileSync(tp, JSON.stringify({ type: 'user', message: { role: 'user', content: 'TASK: implement it\nINPUTS: RUN/PLAN.md#S3\nLIMITS: x' } }) + '\n');
-  hook('subagent-stop', { session_id: MGR, agent_id: 'agent-dev-9', agent_type: 'team:dev', agent_transcript_path: tp, last_assistant_message: 'STATUS: fail\nNEXT: reviewer diagnose' });
+  hook('subagent-stop', { session_id: MGR, agent_id: 'agent-dev-9', agent_type: 'team:dev', agent_transcript_path: tp, last_assistant_message: 'STATUS: fail\nNEXT: dev fix' });
   br = team('brief');
   assert.match(br, /dev:S3=done\(fail\) id=agent-dev-9/);
   // other sessions and non-team agents are not recorded
@@ -358,10 +470,12 @@ test('Flutter: G8 covers fvm and adding a package by editing pubspec.yaml / pack
   denies(pre('w', 'team:dev', 'Edit', addDio), 'G8');
 });
 test('Flutter: generated code is protected, its generator still runs, qa writes nested tests', () => {
-  team('config', '--set', 'protected_paths=[{"glob":"src/generated/**","why":"codegen","fix_via":"npm run codegen"},{"glob":"**/*.g.dart","why":"build_runner","fix_via":"dart run build_runner build"}]');
+  team('config', '--set', 'protected_paths=[{"glob":"src/generated/**","why":"codegen","fix_via":"npm run codegen"},{"glob":"**/*.g.dart","why":"build_runner","fix_via":"dart run build_runner build"},{"glob":"lib/firebase_options.dart","why":"flutterfire","fix_via":"flutterfire configure"}]');
   const r = pre('w', 'team:dev', 'Edit', { file_path: abs('lib/models/user.g.dart'), old_string: 'a', new_string: 'b' });
   denies(r, 'G4');
   assert.match(r.reason, /build_runner/);
+  denies(bash('dev', "(cd . && sed -i 's/a/b/' lib/models/user.g.dart)"), 'G4'); // the `)` hid it from the file glob
+  denies(bash('dev', '(cd . && cat tmp.ts > lib/firebase_options.dart)'), 'G4'); // and from a redirect target
   allows(bash('dev', 'dart run build_runner build --delete-conflicting-outputs'));
   allows(pre('w', 'team:qa', 'Write', { file_path: abs('apps/shop/test/helpers/pump_app.dart'), content: '' }));
   allows(pre('w', 'team:qa', 'Write', { file_path: abs('test_driver/main_test.dart'), content: '' }));

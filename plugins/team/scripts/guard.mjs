@@ -105,7 +105,8 @@ function needToken(ctx, kind, code, text, why) {
 const AI_NAMES = 'claude|anthropic|gemini|google ai|codex|chatgpt|openai|gpt-?\\d*|copilot|cursor|antigravity|jules|aider|devin';
 const AI_TRAILER = new RegExp(`(co-authored-by\\s*:|generated (with|by) \\[?(${AI_NAMES})\\b|🤖\\s*generated with|noreply@(anthropic|openai)\\.com)`, 'i');
 function checkCommitTrailer(raw, segs, cwd) {
-  for (const s of segs) {
+  // also a commit behind keywords, subshells and wrappers (`if …; then git commit …; fi`)
+  for (const s of segs.flatMap((x) => [x, ...segsBehind(x, cwd).filter((d) => d !== x)])) {
     if (base(s.words[0]) !== 'git' || gitSub(s.words).sub !== 'commit') continue;
     let text = raw + '\n' + (s.heredoc || '');
     const fi = s.words.findIndex((w) => w === '-F' || w === '--file' || w.startsWith('--file='));
@@ -147,7 +148,7 @@ function gitIsReadOnly(sub, args) {
   if (sub === 'reflog') return !['expire', 'delete'].includes(pos[0]);
   return false;
 }
-function checkGit(ctx, seg, raw) {
+function checkGit(ctx, seg, raw, seen = null) {
   const { sub, args } = gitSub(seg.words);
   const has = (re) => args.some((a) => re.test(a));
   // universal (every team role, manager included)
@@ -174,14 +175,21 @@ function checkGit(ctx, seg, raw) {
     return;
   }
   // manager
-  if (sub === 'push') needToken(ctx, 'push', 'G7', raw, '`git push` publishes code.');
+  // (not again for the command behind a parsed `git push …` segment: one approval, one action)
+  if (sub === 'push' && !(seen && base(seen.words[0] || '') === 'git' && gitSub(seen.words).sub === 'push')) {
+    needToken(ctx, 'push', 'G7', raw, '`git push` publishes code.');
+  }
 }
 
 // ---------------------------------------------------------------- command classes
 const PM = new Set(['npm', 'pnpm', 'yarn', 'bun', 'npx', 'pip', 'pip3', 'uv', 'poetry', 'pipenv', 'flutter', 'dart', 'cargo', 'go', 'gem', 'bundle', 'composer', 'pod', 'dotnet', 'brew', 'pipx']);
+// reviewer, security and designer never run commands that generate or write project files (DEC-G-037)
+const GEN_BLOCKED_ROLES = ['reviewer', 'security', 'designer'];
+const RUNNERS = new Set([...PM, 'bunx', 'tsc', 'eslint', 'prettier', 'make', 'gmake', 'gradle', 'gradlew', 'mvn', 'xcodebuild', 'cmake',
+  'ninja', 'bazel', 'swift', 'deno', 'melos', 'vite', 'webpack', 'rollup', 'esbuild', 'next', 'nuxt', 'turbo', 'nx', 'lerna', 'prisma', 'protoc', 'buf']);
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'fish']);
 const READERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'sed', 'awk', 'gawk',
-  'bat', 'strings', 'xxd', 'od', 'hexdump', 'base64', 'cut', 'sort', 'uniq', 'nl', 'tac', 'jq', 'yq', 'source', '.', 'diff',
+  'bat', 'strings', 'xxd', 'od', 'hexdump', 'base64', 'cut', 'sort', 'uniq', 'nl', 'tac', 'jq', 'yq', 'source', '.', 'diff', 'gsed',
   'cmp', 'cp', 'scp', 'rsync', 'openssl', 'keytool', 'plutil', 'security', 'python', 'python3', 'node', 'ruby', 'perl', 'vim',
   'vi', 'nano', 'code', 'open', 'pbcopy', 'curl', 'git', 'dotenv', 'envsubst', 'zip', 'tar', 'gpg']);
 const REGENERABLE = new Set(['node_modules', 'dist', 'build', '.next', '.nuxt', '.turbo', 'coverage', 'target', '.dart_tool',
@@ -322,7 +330,7 @@ function textAfterEdit(before, tool, ti) {
   return t;
 }
 function checkManifest(ctx, abs, tool, ti) {
-  const m = MANIFESTS[path.basename(abs)];
+  const m = Object.hasOwn(MANIFESTS, path.basename(abs)) ? MANIFESTS[path.basename(abs)] : null;
   if (!m) return;
   let before = '';
   try { before = fs.readFileSync(abs, 'utf8'); } catch { /* new file */ }
@@ -339,17 +347,229 @@ function checkManifest(ctx, abs, tool, ti) {
     `Editing ${rel} adds ${added.length > 1 ? 'dependencies' : 'a dependency'} (${names}), the same as installing ${added.length > 1 ? 'them' : 'it'} (state why the library is needed).`);
 }
 
+// ---------------------------------------------------------------- what a segment really runs (all roles)
+// parseCommand unwraps env/nohup/time/fvm/bash -c only at the start of a segment. Shell keywords (`then npm i x`), a subshell
+// `( … )` and other wrappers (`timeout 60 …`) hide the program from G2/G6/G8 and from G5 (DEC-G-037); normalizeSeg finds it.
+const SEG_KEYWORDS = new Set(['do', 'then', 'else', 'elif', 'if', 'while', 'until', '!', '{', '(']);
+// wrappers parseCommand leaves in place → their options that take a separate value
+const WRAPPERS = {
+  timeout: ['-s', '--signal', '-k', '--kill-after'], gtimeout: ['-s', '--signal', '-k', '--kill-after'], nice: ['-n', '--adjustment'],
+  env: ['-u', '--unset', '-C', '--chdir', '-P'], stdbuf: ['-i', '-o', '-e'], xcrun: ['--sdk', '-sdk', '--toolchain', '-toolchain'],
+  arch: ['-arch', '-e', '-d'], watch: ['-n', '--interval', '-q', '--equexit'], setsid: [],
+};
+const isDir = (cwd, f) => { try { return fs.statSync(path.resolve(cwd, f)).isDirectory(); } catch { return false; } };
+/** The program behind `timeout 60 …`, `nice -n 10 …`, `env -u V …`, `stdbuf -o0 …`, `xcrun …`, `arch -arm64 …`, `watch …`, `setsid …`. */
+function unwrapCmd(w, cwd) {
+  for (;;) {
+    if (!w.length) return w;
+    const p = base(w[0]);
+    const vals = Object.hasOwn(WRAPPERS, p) ? WRAPPERS[p] : null; // not `constructor`, `valueOf`, … of Object.prototype
+    if (vals) {
+      w = w.slice(1);
+      while (w.length && (w[0].startsWith('-') || (p === 'env' && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])))) {
+        if (p === 'env' && ['-S', '--split-string'].includes(w[0]) && w[1] !== undefined) { w = [...w[1].split(/\s+/).filter(Boolean), ...w.slice(2)]; break; }
+        if (p === 'xcrun' && ['-f', '--find'].includes(w[0])) return []; // only prints a path
+        w = w.slice(vals.includes(w[0]) ? 2 : 1);
+      }
+      if (p === 'timeout' || p === 'gtimeout') w = w.slice(1); // the duration
+      continue;
+    }
+    // what parseCommand leaves of `nice -n 10 …` (10), `env -u VAR …` (VAR), `env -C dir …` (dir): never a program
+    if (!RUNNERS.has(p) && !SCRIPT_RUNNERS.has(p) && w.length > 1 && (/^\d+$/.test(w[0]) || /^[A-Z_][A-Z0-9_]*$/.test(w[0]) || isDir(cwd, w[0]))) {
+      w = w.slice(1); continue;
+    }
+    return w;
+  }
+}
+/**
+ * The commands behind a parsed segment: keywords and `(`/`{` in front, `)`/`}` at the end and wrappers removed, the rest
+ * unwrapped again by parseCommand (`do fvm flutter …`, `timeout 60 bash -c "…"`). [seg] itself when nothing changes.
+ */
+function normalizeSeg(seg, cwd, depth = 0) {
+  if (depth > 8) return [];
+  let w = seg.words.slice();
+  for (;;) { // shell keywords in front: `if true; then npm i x; fi`, `for f in a; do flutter gen-l10n; done`, `(flutter …`
+    if (!w.length) return [];
+    if (SEG_KEYWORDS.has(w[0])) { w.shift(); continue; }
+    const t = w[0].replace(/^[({]+/, '');
+    if (t === w[0]) break;
+    if (t) w[0] = t; else w.shift();
+  }
+  for (;;) { // and a `)` / `}` stuck to the end: `(flutter analyze)`
+    const t = w[w.length - 1].replace(/[)}]+$/, '');
+    if (t === w[w.length - 1]) break;
+    if (t) w[w.length - 1] = t; else w.pop();
+    if (!w.length) return [];
+  }
+  w = unwrapCmd(w, cwd);
+  if (!w.length) return [];
+  const q = (x) => `'${x.replace(/'/g, "'\\''")}'`;
+  const again = (src) => parseCommand(src).flatMap((inner) => normalizeSeg({
+    ...inner, heredoc: inner.heredoc || seg.heredoc, pipeFrom: inner.pipeFrom || seg.pipeFrom, sudo: inner.sudo || seg.sudo,
+  }, cwd, depth + 1));
+  if (w.length !== seg.words.length || w.some((x, i) => x !== seg.words[i])) return again(w.map(q).join(' '));
+  // a command in one word: `env -S "flutter gen-l10n"`, `watch "npm test"` (kept as is too: a quoted path with spaces)
+  return /\s/.test(w[0]) ? [seg, ...again([w[0], ...w.slice(1).map(q)].join(' '))] : [seg];
+}
+/** normalizeSeg that never throws: an error here must not skip the checks of the parsed segment itself (main fails open). */
+function segsBehind(seg, cwd, depth = 0) {
+  try { return normalizeSeg(seg, cwd, depth); } catch (e) { logError(e); return [seg]; }
+}
+/**
+ * The parsed segment without the `)` / `}` that close a subshell or group opened in front of it or by an earlier segment
+ * (`(cd app && git status)`: `status)`; `(echo x > key.properties)`: the redirect `key.properties)`), at most `open` of them,
+ * from its last word and its redirect targets. → { seg, open: still open after it }
+ */
+function closeSeg(seg, open) {
+  for (let w = seg.words.slice(); w.length;) { // `(` / `{` in front, as normalizeSeg strips them
+    if (SEG_KEYWORDS.has(w[0])) { if (w[0] === '(' || w[0] === '{') open++; w.shift(); continue; }
+    const t = w[0].replace(/^[({]+/, '');
+    if (t === w[0]) break;
+    open += w[0].length - t.length;
+    if (t) w[0] = t; else w.shift();
+  }
+  if (!open) return { seg, open };
+  let n = 0;
+  const trim = (x) => {
+    const k = Math.min(open, x.length - x.replace(/[)}]+$/, '').length);
+    n = Math.max(n, k);
+    return x.slice(0, x.length - k);
+  };
+  const words = seg.words.slice();
+  if (words.length) { const t = trim(words[words.length - 1]); if (t) words[words.length - 1] = t; else words.pop(); }
+  const redirects = seg.redirects.map(trim);
+  return n ? { seg: { ...seg, words, redirects }, open: open - n } : { seg, open };
+}
+
+// ---------------------------------------------------------------- G5: no generators for reviewer/security/designer (DEC-G-037)
+// Best effort: runners are blocked unless they match a reading form; project scripts are blocked; anything else is left alone.
+const SCRIPT_RUNNERS = new Set(['node', 'python', 'python3', 'ruby', 'perl', 'php', 'bash', 'sh', 'zsh', 'dash', 'tsx', 'ts-node', 'source', '.']);
+const SCRIPT_EXT = /\.(js|mjs|cjs|ts|py|rb|sh|pl|php|dart)$/;
+const VERSION_HELP = new Set(['--version', '-v', '--help', 'help']);
+const firstArg = (w, from) => w.findIndex((a, i) => i >= from && !a.startsWith('-'));
+const WRITE_FLAG = (a) => a === '-w' || a === '--fix-type' || /^--(fix|write)(=|$)/.test(a);
+
+/** tsc / eslint / prettier in a form that writes nothing. */
+function jsToolReads(w) {
+  const p = base(w[0] || '');
+  if (p === 'tsc') return w.includes('--noEmit');
+  if (p === 'eslint') return !w.includes('--fix');
+  if (p === 'prettier') return w.some((a) => ['--check', '-c', '--list-different', '-l'].includes(a)) && !w.some((a) => a === '--write' || a === '-w');
+  return false;
+}
+function runnerReads(ctx, p, w) {
+  for (const k of ['lint', 'typecheck']) { // the project's configured static checks
+    for (const s of parseCommand(ctx.cfg.commands?.[k] || '')) {
+      const lw = s.words;
+      if (!lw.length || base(lw[0]) === 'cd' || lw.length > w.length || !lw.every((x, i) => x === w[i])) continue;
+      if (w.some(WRITE_FLAG)) continue; // `npm run lint -- --fix` writes
+      // extra words only for a package script and after `--` (`npm run lint -- src/a.ts`); task runners match exactly (`make lint build` builds)
+      const extra = w.slice(lw.length);
+      if (!extra.length || (['npm', 'pnpm', 'yarn', 'bun'].includes(p) && (lw.includes('--') || extra[0] === '--'))) return true;
+    }
+  }
+  if (w.length > 1 && w.slice(1).every((a) => VERSION_HELP.has(a))) return true;
+  const si = firstArg(w, 1);
+  const sub = si === -1 ? '' : w[si];
+  const next = si === -1 ? '' : (w[firstArg(w, si + 1)] || '');
+  const fix = w.some((a) => a === 'fix' || a.startsWith('--fix')); // `npm audit fix`, `pnpm audit --fix`, `cargo audit fix`
+  if (['npm', 'pnpm', 'yarn', 'bun'].includes(p) && ['audit', 'ls', 'list', 'view', 'info', 'show', 'outdated', 'why', 'explain'].includes(sub)
+    && !fix) return true;
+  // dependency audits of other ecosystems
+  if (!fix && ((p === 'yarn' && sub === 'npm' && next === 'audit') || (p === 'composer' && sub === 'audit')
+    || (p === 'dotnet' && sub === 'list' && next === 'package') || (p === 'poetry' && sub === 'show'))) return true;
+  // launchers run only tsc / eslint / prettier in their reading form
+  if (['npx', 'bunx'].includes(p)) return si !== -1 && jsToolReads(w.slice(si));
+  if ((p === 'npm' && sub === 'exec') || (p === 'pnpm' && ['dlx', 'exec'].includes(sub)) || (p === 'yarn' && sub === 'dlx')) {
+    const ti = firstArg(w, si + 1);
+    return ti !== -1 && jsToolReads(w.slice(ti));
+  }
+  if (['tsc', 'eslint', 'prettier'].includes(p)) return jsToolReads(w);
+  if (p === 'flutter') return ['analyze', 'doctor', 'devices'].includes(sub) || (sub === 'pub' && ['outdated', 'deps'].includes(next));
+  if (p === 'dart') {
+    return sub === 'analyze' || (sub === 'pub' && ['outdated', 'deps'].includes(next))
+      || (sub === 'format' && (w.includes('--output=none') || w.some((a, i) => a === '-o' && w[i + 1] === 'none')));
+  }
+  if (p === 'cargo') return ['check', 'tree', 'metadata'].includes(sub) || (sub === 'audit' && !fix) || (sub === 'clippy' && !w.includes('--fix'));
+  if (p === 'go') return ['vet', 'list', 'version', 'env'].includes(sub);
+  if (['pip', 'pip3'].includes(p)) return ['list', 'show', 'freeze', 'check'].includes(sub);
+  return false;
+}
+/** G5 for one segment already passed through normalizeSeg. */
+function checkNoGenerate(ctx, seg, cwd, depth = 0) {
+  const w = seg.words;
+  if (depth > 8 || !w.length) return;
+  const p = base(w[0]);
+  const no = () => deny('G5', `${ctx.role} never runs commands that generate or write project files (codegen, gen-l10n, builds, installs, tests, `
+    + `project scripts; DEC-G-037): \`${w.join(' ').slice(0, 80)}\`. Run only reading commands and the static checks of your onboard Stack section; `
+    + 'if a check needs this command, mark it chưa chạy and leave it to qa.');
+  if (RUNNERS.has(p) && !runnerReads(ctx, p, w)) no();
+  // project scripts: ./tool/gen.sh, ./gradlew, node scripts/sync.mjs (team.mjs and files under .team/runs/ stay allowed)
+  const projectFile = (f) => {
+    const a = path.resolve(cwd, f.replace(/^~(?=\/|$)/, process.env.HOME || ''));
+    const rel = relToRoot(ctx.root, a);
+    return rel !== null && !rel.startsWith('.team/runs/') && path.basename(a) !== 'team.mjs';
+  };
+  if (w[0].includes('/') && projectFile(w[0])) no();
+  if (SCRIPT_RUNNERS.has(p)) {
+    const sh = SHELLS.has(p);
+    const inline = sh ? ['-c'] : (p === 'source' || p === '.') ? [] : ['-e', '-p', '-c', '--eval', '--print', '--check'];
+    for (const a of w.slice(1)) {
+      if (inline.includes(a)) return; // inline code or a syntax check (`node --check f.mjs`)
+      if (sh && a === '-s') break; // `bash -s`: commands come from stdin, the rest are arguments
+      if (a.startsWith('-')) continue;
+      if ((SCRIPT_EXT.test(a) || a.includes('/')) && projectFile(a)) no(); // also `source tool/env.sh`, `. ./tool/gen.sh`
+      return;
+    }
+    if (!sh) return;
+    // a shell reading commands from stdin: a pipe is refused, a heredoc is checked command by command
+    if (seg.pipeFrom) no();
+    let c = cwd;
+    for (const s of seg.heredoc ? parseCommand(seg.heredoc) : []) {
+      if (base(s.words[0] || '') === 'cd' && s.words[1]) { c = path.resolve(c, s.words[1]); continue; }
+      for (const d of segsBehind(s, c, depth + 1)) checkNoGenerate(ctx, d, c, depth + 1);
+    }
+  }
+}
+
 // ---------------------------------------------------------------- PreToolUse: Bash
 function checkBash(ctx, raw) {
   const segs = parseCommand(raw);
   checkCommitTrailer(raw, segs, ctx.cwd);
   if (!ctx.team) return;
   let cwd = ctx.cwd;
+  const gen = GEN_BLOCKED_ROLES.includes(ctx.role);
+  let open = 0; // subshells / groups opened and not closed yet
   segs.forEach((s, idx) => {
+    const c = closeSeg(s, open);
+    open = c.open;
+    if (base(s.words[0] || '') === 'cd' && s.words[1]) { cwd = path.resolve(cwd, s.words[1].replace(/^~(?=\/|$)/, process.env.HOME || '')); return; }
+    // the parsed segment (its closing `)` removed), then the commands hidden behind keywords and wrappers (`then npm i x`, `timeout 60 git push`)
+    const norm = segsBehind(s, cwd);
+    checkSeg(c.seg, idx, gen && norm.includes(s), null);
+    // every check again on the command behind it, also when only a `)` was trimmed (`(cd x && cat key.properties)`)
+    for (const d of norm) if (d !== s) checkSeg(d, idx, gen, c.seg);
+  });
+  /** Targets of a recursive delete outside temp/build folders: each needs the user's yes. */
+  function rmAsks(x) {
+    const w = x.words;
+    if (base(w[0] || '') !== 'rm' || !w.some((a) => /^-[a-zA-Z]*[rR]|^--recursive$/.test(a))) return [];
+    return w.slice(1).filter((a) => !a.startsWith('-')).filter((t) => {
+      const abs = path.resolve(cwd, t);
+      const rel = relToRoot(ctx.root, abs);
+      const ok = rel === null ? isTmp(abs)
+        : isUnder(abs, path.join(teamDir(ctx.root), 'runs')) || (rel !== '' && REGENERABLE.has(path.basename(abs)));
+      return !ok;
+    });
+  }
+  // seen: the parsed segment a derived one comes from. An approval check that already matched it is not asked again
+  // (one approval, one action); a check it missed (`if true; then brew upgrade; fi`: `then`) is asked now.
+  function checkSeg(s, idx, genCheck, seen) {
     const w = s.words;
     const p = base(w[0] || '');
     const text = w.join(' ');
-    if (p === 'cd' && w[1]) { cwd = path.resolve(cwd, w[1].replace(/^~(?=\/|$)/, process.env.HOME || '')); return; }
+    const seenText = seen ? seen.words.join(' ') : '';
+    const seenBy = (f) => !!seen && f(base(seen.words[0] || ''), seen.words);
     if (s.sudo) deny('G6', '`sudo` is never run by the team. Ask the user to run it themselves.');
     if (SHELLS.has(p) && s.pipeFrom && idx > 0 && ['curl', 'wget'].includes(base(segs[idx - 1].words[0]))) {
       deny('G6', 'Piping a download into a shell (`curl … | sh`) is not allowed. Ask the user.');
@@ -358,23 +578,20 @@ function checkBash(ctx, raw) {
       deny('G6', 'Never symlink node_modules (pnpm prunes the real store). Clone it: `cp -c -R src/node_modules dst/`.');
     }
     if (p === 'adb' && w.includes('monkey')) deny('G6', '`adb shell monkey` may tap randomly. Launch with `adb shell am start -n <pkg>/<activity>`.');
-    if (p === 'rm' && w.some((a) => /^-[a-zA-Z]*[rR]|^--recursive$/.test(a))) {
-      for (const t of w.slice(1).filter((a) => !a.startsWith('-'))) {
-        const abs = path.resolve(cwd, t);
-        const rel = relToRoot(ctx.root, abs);
-        const ok = rel === null ? isTmp(abs)
-          : isUnder(abs, path.join(teamDir(ctx.root), 'runs')) || (rel !== '' && REGENERABLE.has(path.basename(abs)));
-        if (!ok) needToken(ctx, 'delete', 'G6', raw, `Recursive delete of \`${t}\` (not a temp/build folder) can lose data.`);
-      }
+    if (!(seen && rmAsks(seen).length)) {
+      for (const t of rmAsks(s)) needToken(ctx, 'delete', 'G6', raw, `Recursive delete of \`${t}\` (not a temp/build folder) can lose data.`);
     }
-    if (isGlobalInstall(p, w)) needToken(ctx, 'tools', 'G6', raw, `\`${text.slice(0, 60)}\` installs a system/global tool.`);
-    else if (isDepsAdd(p, w)) needToken(ctx, 'deps', 'G8', raw, `\`${text.slice(0, 60)}\` adds a dependency (state why the library is needed).`);
-    if (p === 'git') checkGit(ctx, s, raw);
+    if (isGlobalInstall(p, w)) { if (!seenBy(isGlobalInstall)) needToken(ctx, 'tools', 'G6', raw, `\`${text.slice(0, 60)}\` installs a system/global tool.`); }
+    else if (isDepsAdd(p, w) && !seenBy(isDepsAdd)) needToken(ctx, 'deps', 'G8', raw, `\`${text.slice(0, 60)}\` adds a dependency (state why the library is needed).`);
+    if (p === 'git') checkGit(ctx, s, raw, seen);
+    // (a pattern the parsed segment already matched is not asked again for the command behind it: one approval, one action)
     for (const [re, label] of OUTWARD) {
-      if (re.test(text)) needToken(ctx, 'outward', 'G7', raw, `${label}: \`${text.slice(0, 70)}\` acts outside this machine.`);
+      if (re.test(text) && !(seenText && re.test(seenText))) needToken(ctx, 'outward', 'G7', raw, `${label}: \`${text.slice(0, 70)}\` acts outside this machine.`);
     }
     for (const r of ctx.cfg.outward_commands || []) {
-      try { if (new RegExp(r).test(text)) needToken(ctx, 'outward', 'G7', raw, `Project outward command (${r}).`); } catch { /* bad regex in config */ }
+      try {
+        if (new RegExp(r).test(text) && !(seenText && new RegExp(r).test(seenText))) needToken(ctx, 'outward', 'G7', raw, `Project outward command (${r}).`);
+      } catch { /* bad regex in config */ }
     }
     // G3: reading secret files through the shell
     if (READERS.has(p) || p === 'git') {
@@ -382,7 +599,10 @@ function checkBash(ctx, raw) {
       if (hit) deny('G3', `\`${p}\` on a secret file (${path.basename(hit)}) is not allowed. Ask the user for the specific non-secret fact you need (e.g. "is VAR set?").`);
     }
     // writes through the shell (lanes / protected)
-    for (const t of writeTargets(s)) checkWritePath(ctx, path.resolve(cwd, t.replace(/^~(?=\/|$)/, process.env.HOME || '')), `\`${p}\``);
+    const home = (t) => t.replace(/^~(?=\/|$)/, process.env.HOME || '');
+    for (const t of writeTargets(s, (f) => isDir(cwd, home(f)))) checkWritePath(ctx, path.resolve(cwd, home(t)), `\`${p}\``);
+    // generators, builds, installs, tests and project scripts (DEC-G-037)
+    if (genCheck) checkNoGenerate(ctx, s, cwd);
     // manager allowlist
     if (ctx.isManager) {
       const isTeamCli = (p === 'node' && /team\.mjs$/.test(w[1] || '')) || /team\.mjs$/.test(w[0] || '');
@@ -399,7 +619,7 @@ function checkBash(ctx, raw) {
         }
       }
     }
-  });
+  }
 }
 
 // ---------------------------------------------------------------- PreToolUse: Read / Grep / Glob

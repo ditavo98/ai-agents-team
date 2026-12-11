@@ -9,9 +9,9 @@ Chạy được trên **Claude Code, Gemini CLI, Codex (GPT)**, và agent bất 
 | architect | đọc code, viết PLAN (subtask, file, tiêu chí nghiệm thu) | sửa code |
 | dev | code đúng subtask, diff nhỏ nhất | git write, sửa ngoài phạm vi, thêm lib chưa duyệt |
 | qa | chạy test/build, viết test, báo PASS/FAIL/CHƯA CHẠY | sửa code sản phẩm |
-| designer | spec UI + mockup HTML để bạn duyệt, soát UI | sửa code sản phẩm |
-| reviewer | soát diff, chẩn đoán lỗi, chỉ ra OWNER + FIX | sửa |
-| security | soát secrets, auth, injection, dependency | sửa |
+| designer | spec UI + mockup HTML để bạn duyệt, soát UI | sửa code sản phẩm, chạy lệnh sinh/ghi file (DEC-G-037) |
+| reviewer | soát logic của diff sau qa (bug logic, hành vi bị mất), chỉ ra OWNER + FIX | sửa, chạy lệnh sinh/ghi file (DEC-G-037) |
+| security | soát secrets, auth, injection, dependency | sửa, chạy lệnh sinh/ghi file (DEC-G-037) |
 
 Kèm theo:
 - **Làm theo stack của dự án**: `init` tự nhận ra dự án là Flutter, JS, Rust hay Python và đặt quy trình theo đó
@@ -104,7 +104,8 @@ Luồng chạy:
 2. **Làm rõ:** manager tra sổ quyết định trước, chỉ hỏi bạn điều chưa có (tối đa 4 câu/lần).
 3. **Chọn cỡ đội** (mỗi worker là một context mới, đọc lại code từ đầu, nên càng ít worker càng ít token):
    - **S** (1 thay đổi, ~1–3 file): dev → qa. Manager tự viết plan 2–4 dòng, không gọi architect.
-   - **M** (nhiều subtask hoặc chưa biết sửa ở đâu): architect → dev → qa → reviewer.
+   - **M** (nhiều subtask hoặc chưa biết sửa ở đâu): architect → dev → qa → reviewer. Reviewer chỉ được gọi khi thay đổi
+     đụng logic, trạng thái hoặc viết lại code, và chạy sau khi qa xong.
    - **L** (nhiều module, màn hình mới, migration, release): cả đội.
    - Đụng auth, input, secret, thanh toán, endpoint hoặc thêm thư viện thì thêm security, bất kể cỡ nào. Bạn luôn có thể yêu cầu chạy cả đội.
 4. **Bạn duyệt 1 lần** ("chạy đi"), sau đó đội chạy đến cuối theo cỡ đã chọn.
@@ -123,7 +124,7 @@ Khóa là tên vai hoặc `default`; giá trị là `claude | gemini | codex`. V
 Các lệnh manager dùng khi worker chạy bằng CLI:
 ```bash
 team.mjs worker <vai> --key dev:S1 --brief-file RUN/briefs/dev-S1.md --bg   # chạy nền
-team.mjs wait dev:S1 reviewer                                              # chờ (tối đa 8 phút/lần) và in §R
+team.mjs wait dev:S1 dev:S2                                                # chờ (tối đa 8 phút/lần) và in §R
 team.mjs workers                                                           # danh sách + trạng thái
 team.mjs kill <key> | --all                                                # dừng
 ```
@@ -185,7 +186,7 @@ Gemini CLI; Codex không có hook nên các mục dưới chỉ là luật (cộ
 | G2 | worker ghi git; mọi vai: `push --force`, `--no-verify`, `reset --hard`, `clean -f`, `add -A/.`, `commit -a`, `stash`, `checkout .` |
 | G3 | đọc `.env*` (trừ `.env.example`), keystore, `.p12/.pem/.p8`, `key.properties`/`keystore.properties` (mật khẩu ký Android), credentials, `secret_globs` của dự án |
 | G4 | sửa tay `protected_paths` của dự án; thông báo chặn chỉ ra cách sửa đúng (`fix_via`) |
-| G5 | ghi ngoài làn của vai; manager đọc/sửa code hoặc chạy build |
+| G5 | ghi ngoài làn của vai; reviewer, security, designer chạy lệnh sinh hoặc ghi file project (codegen, gen-l10n, build, cài đặt, test, script của project; DEC-G-037); manager đọc/sửa code hoặc chạy build |
 | G6 | `sudo`, `curl … \| sh`, cài global (cả `flutter upgrade/channel <x>/config --…`, `dart pub global activate`, `fvm install/use`, `sdkmanager`), `ln -s node_modules`, `adb monkey`, `rm -rf` thư mục không phải build/tmp |
 | G7 | push, deploy, publish, `gh pr/workflow/secret`, `adb uninstall`, `flutter install` (gỡ app cũ trước), `shorebird release/patch`, `firebase appdistribution:…`, `flutterfire configure`…: cần token duyệt 1 lần |
 | G8 | thêm dependency (`npm i <pkg>`, `pip install`, `flutter pub add`, `fvm flutter pub add`…), **kể cả bằng cách sửa `pubspec.yaml` / `package.json`**: cần token (token của `flutter pub add dio` dùng được cho lần sửa thêm `dio`) |

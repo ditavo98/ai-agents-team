@@ -21,6 +21,8 @@ to the manager as `STATUS: blocked` + `QUESTION`; the manager answers or asks th
 §2 **Your lane** (guard G5 enforces it):
    - architect, reviewer, security: read anything; write only under `RUN/`.
    - designer: write only under `RUN/design/`.
+   - reviewer, security and designer never run commands that generate or write project files
+     (codegen, gen-l10n, builds, installs, tests, project scripts); the guard blocks them (G5, DEC-G-037).
    - qa: write tests (the project's test globs) and under `RUN/`; never product code.
    - dev: write project code within the brief's LIMITS; never `.team/DECISIONS.md`, `RULES.md`, `config.json`.
 §3 **Git is read-only for you** (R-GIT-2): status, diff, log, show, blame are fine. No commit, push, add,

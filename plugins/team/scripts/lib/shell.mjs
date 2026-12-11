@@ -161,20 +161,99 @@ export function parseCommand(src, depth = 0) {
 
 export function base(p) { return (p || '').split('/').pop(); }
 
-/** Files a segment may write to (best effort). */
-export function writeTargets(seg) {
+/** Values of option -<c> (`-o F`, glued `-oF`, last in a letter cluster `-sSLo F`) and of the long options (`--output F`, `--output=F`). */
+function optValues(w, c, longs = []) {
+  const out = [];
+  for (let i = 1; i < w.length; i++) {
+    const a = w[i];
+    if (a === '--') break;
+    const l = longs.find((x) => a === x || a.startsWith(`${x}=`));
+    if (l) out.push(a === l ? w[++i] : a.slice(l.length + 1));
+    else if (a.startsWith(`-${c}`) && a.length > 2) out.push(a.slice(2));
+    else if (/^-[A-Za-z]+$/.test(a) && a.endsWith(c)) out.push(w[++i]);
+  }
+  return out.filter((v) => v && v !== '-');
+}
+/** Positional args, skipping the values of the options listed in `withValue`. */
+function positional(w, withValue = []) {
+  const out = [];
+  for (let i = 1; i < w.length; i++) {
+    if (withValue.includes(w[i])) { i++; continue; }
+    if (!w[i].startsWith('-')) out.push(w[i]);
+  }
+  return out;
+}
+
+/**
+ * Files a segment may write to (best effort). `.` = the current folder, for archives and patches whose files we cannot name.
+ * isDir(f): whether f is an existing folder (the caller knows the cwd); `cp x DIR` then writes DIR/x.
+ */
+export function writeTargets(seg, isDir = () => false) {
   const t = [...seg.redirects.filter((r) => r && !r.startsWith('&') && r !== '/dev/null' && !r.startsWith('/dev/'))];
   const w = seg.words;
   const p = base(w[0] || '');
   const args = w.slice(1).filter((a) => !a.startsWith('-'));
   if (p === 'tee') t.push(...args);
-  if (p === 'sed' && w.some((a) => a === '-i' || a.startsWith('-i') || a === '--in-place')) {
-    // sed -i [''] 's/…/…/' files…  → files are the args after the script
+  if (['sed', 'gsed'].includes(p) && w.some((a) => /^-[A-Za-z]*i/.test(a) || /^--in-place(=|$)/.test(a))) {
+    // sed -i [''] 's/…/…/' files…, sed -Ei / -ni / --in-place=.bak  → files are the args after the script
     const rest = w.slice(1).filter((a) => !a.startsWith('-') && a !== '');
     t.push(...rest.slice(1));
   }
-  if (['cp', 'mv', 'install', 'rsync', 'ln'].includes(p) && args.length >= 2) t.push(args[args.length - 1]);
+  // into a folder: `-t DIR` / `--target-directory[=]DIR`, or a last arg that is an existing folder, ends in `/`, follows several
+  // sources or cp/rsync -r/-a → DIR/<source name> too (a `dir/**` glob does not match DIR itself). rsync -t only keeps times.
+  if (['cp', 'mv', 'install', 'rsync', 'ln'].includes(p)) {
+    const td = p === 'rsync' ? [] : optValues(w, 't', ['--target-directory']);
+    const pos = positional(w, p === 'rsync' ? [] : ['-t', '--target-directory', ...(p === 'install' ? ['-m', '--mode', '-o', '--owner', '-g', '--group'] : [])]);
+    const srcs = td.length ? pos : pos.slice(0, -1);
+    const dest = pos[pos.length - 1] || '';
+    const recursive = ['cp', 'rsync'].includes(p) && w.some((a) => /^-[A-Za-z]*[rRa]/.test(a) || ['--recursive', '--archive'].includes(a));
+    // the last arg, unless it is a known folder (existing, or `/` at the end): `cp a.json test/` writes test/a.json, not test
+    const intoDir = !td.length && srcs.length > 0 && (dest.endsWith('/') || isDir(dest));
+    if (args.length >= 2 && !intoDir) t.push(args[args.length - 1]);
+    const dirs = td.length ? td : srcs.length && (intoDir || srcs.length > 1 || recursive) ? [dest] : [];
+    for (const d of dirs) {
+      for (const s of srcs) {
+        const n = s.replace(/\/+$/, '').split('/').pop();
+        t.push(`${d.replace(/\/+$/, '')}/${['', '.', '..'].includes(n) ? '_' : n}`); // `./` copies the contents: any name
+      }
+    }
+  }
   if (['rm', 'rmdir', 'touch', 'truncate', 'unlink', 'mkdir', 'chmod', 'chown'].includes(p)) t.push(...args);
-  if (p === 'perl' && w.some((a) => /^-[a-z]*i/.test(a))) t.push(...args.slice(1));
+  // perl/ruby -i: `-pi`, `-0777pi`, `-i.bak`; a switch that takes the rest of the word ends the cluster (`-Ilib`, `-MList::Util`, `-rjson`, `-e`)
+  if (['perl', 'ruby'].includes(p) && w.some((a) => /^-(?:(?![IMmrxDCFEe])[A-Za-z0-9])*i/.test(a))) t.push(...args.slice(1));
+  // awk -i inplace 'prog' files…
+  if (['awk', 'gawk'].includes(p) && w.some((a, i) => (['-i', '--include'].includes(a) && w[i + 1] === 'inplace') || ['-iinplace', '--include=inplace'].includes(a))) {
+    const progFile = w.some((a) => a === '-f' || a === '--file' || a.startsWith('--file=') || /^-f./.test(a));
+    const files = positional(w, ['-i', '-v', '-f', '-F', '--include', '--assign', '--file', '--field-separator']).filter((a) => !/^[A-Za-z_]\w*=/.test(a));
+    t.push(...files.slice(progFile ? 0 : 1));
+  }
+  // yq -i '.a = 1' files…
+  if (p === 'yq' && w.some((a) => a === '--inplace' || a.startsWith('--inplace=') || /^-[A-Za-z]*i[A-Za-z]*$/.test(a))) {
+    let rest = positional(w, ['-o', '-p', '-I', '-s', '--output-format', '--input-format', '--indent', '--split-exp', '--from-file']);
+    if (['e', 'eval', 'ea', 'eval-all'].includes(rest[0])) rest = rest.slice(1);
+    t.push(...(rest.length > 1 ? rest.slice(1) : rest));
+  }
+  if (p === 'sort') t.push(...optValues(w, 'o', ['--output']));
+  if (p === 'dd') t.push(...w.filter((a) => a.startsWith('of=')).map((a) => a.slice(3)));
+  if (p === 'curl') t.push(...optValues(w, 'o', ['--output']));
+  if (p === 'wget') t.push(...optValues(w, 'O', ['--output-document']));
+  // patch [-o out] [file [patchfile]]: the files named inside the diff are unknown → the current folder
+  if (p === 'patch' && !w.some((a) => ['--dry-run', '--check', '-C', '-v', '--version', '--help'].includes(a))) {
+    const out = optValues(w, 'o', ['--output']);
+    const files = positional(w, ['-p', '-i', '-d', '-r', '-D', '-B', '-z', '-V', '-F', '-Y', '-g', '--input', '--directory', '--reject-file']);
+    t.push(...(out.length ? out : [...files.slice(0, 1), '.']));
+  }
+  // unzip [-d dir] (not when it only lists, tests or prints)
+  if (p === 'unzip' && !w.slice(1).some((a) => /^-[A-Za-z]*[ltpvzZc]/.test(a))) {
+    const d = optValues(w, 'd');
+    t.push(...(d.length ? d : ['.']));
+  }
+  // tar -x [-C dir], old style `tar xzf a.tgz`; not with -O/--to-stdout (prints only; in a dash cluster the letters after f are the archive name)
+  if (p === 'tar' && w.some((a, i) => /^-[A-Za-z]*x/.test(a) || ['--extract', '--get'].includes(a) || (i === 1 && /^[A-Za-z]*x[A-Za-z]*$/.test(a)))
+    && !w.some((a, i) => a === '--to-stdout' || /^-[A-Za-z]*O/.test(a.split('f')[0]) || (i === 1 && /^[A-Za-z]*O[A-Za-z]*$/.test(a)))) {
+    const d = optValues(w, 'C', ['--directory']);
+    t.push(...(d.length ? d : ['.']));
+  }
+  if (p === 'ed') t.push(...positional(w, ['-p']).slice(0, 1));
   return t;
 }

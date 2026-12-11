@@ -139,7 +139,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **How to apply:** qa uses emulators/simulators; real-device installs need the user's yes.
 **Source:** mem:build-mobile-apps-vibex/mobile-build-harness.md · mem:puzzle-game/draw-land-project.md
 **Roles:** manager, dev, qa
-**Status:** active
+**Status:** superseded-by DEC-G-033
 
 ### DEC-G-015 · 2026-10-26 · report · scope: global
 **Decision:** Reports label every choice the AI made as unconfirmed, mark unrun checks as "chưa chạy", and list every warning that needs the user's decision.
@@ -289,4 +289,40 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **How to apply:** Host specifics live only in plugins/team/scripts/lib/hosts.mjs; playbook, CONTRACT, roles and knowledge/ stay host-neutral. Workers on non-Claude hosts run through team.mjs worker. Shared lessons go to this repo's `knowledge/`; project specifics go to `<repo>/.team/`.
 **Source:** "không chỉ là claude code mà có thể dùng cho các agents khác như Gemini, gpt" · "đổi tên project claude-team -> ai-agents-team" (2026-12-02 chat)
 **Roles:** manager
+**Status:** active
+
+### DEC-G-033 · 2026-12-09 · testing · scope: global
+**Decision:** qa verifies on the user's plugged-in real device(s), never on emulators/simulators; installing a test build on the plugged-in device for verification is allowed; never uninstall the app or clear its data without asking (wipes the user's records); restore the original build afterwards when the user asked for that
+**Why:** User wants results from their real phone, not a virtual one
+**How to apply:** qa: adb devices first; install over the existing app only when signatures allow it; if install needs an uninstall, stop and ask; no device plugged in → say so, mark device checks CHƯA CHẠY
+**Source:** "sao không verify trên máy android tôi đang cắm. đừng có test trên máy ảo" (2026-12-09)
+**Roles:** manager, qa, dev
+**Status:** active
+
+### DEC-G-034 · 2026-12-11 · team · scope: global
+**Decision:** reviewer has no diagnose mode; a failing log goes to qa's OWNER+FIX, else dev MODE fix reads it
+**Why:** 0/18 reviewer dispatches across 17 runs used diagnose; R-TEAM-2 already makes qa report OWNER+FIX
+**How to apply:** remove MODE diagnose from reviewer.md, lead playbook §6 and brief-template
+**Source:** "Bỏ mode diagnose" (2026-12-11, after reviewer-evidence.md)
+**Status:** active
+
+### DEC-G-035 · 2026-12-11 · team · scope: global
+**Decision:** reviewer reviews logic only: logic bugs, lost behaviour, wrong claims in the plan, wrong docs/tests; no scope-creep or rule-compliance checklist
+**Why:** scope and rule checks found 0 issues in 17 runs (guards enforce them); all 9 unique real bugs were logic or lost behaviour
+**How to apply:** rewrite reviewer.md checklist; lead playbook review step
+**Source:** "Reviewer chỉ soi logic" (2026-12-11)
+**Status:** active
+
+### DEC-G-036 · 2026-12-11 · team · scope: global
+**Decision:** reviewer is dispatched only for runs with logic/stateful/rewrite changes at size M, always at size L, and only after qa has finished, with qa's report as input
+**Why:** value concentrated in 6 complex runs; small runs cost up to 31% for little; running in parallel with qa left test coverage unjudged (R2 RV-2)
+**How to apply:** lead playbook §3 sizing table and §5 execute order
+**Source:** "Gọi có điều kiện, sau qa" (2026-12-11)
+**Status:** active
+
+### DEC-G-037 · 2026-12-11 · team · scope: global
+**Decision:** read-only roles (reviewer, security, designer review-ui) may not run commands that generate or write project files; the guard blocks them
+**Why:** in run R17 the reviewer ran flutter gen-l10n and rewrote protected l10n files outside its lane
+**How to apply:** guard hook: block write/generate commands for read-only roles
+**Source:** "Chặn reviewer ghi file" (2026-12-11)
 **Status:** active

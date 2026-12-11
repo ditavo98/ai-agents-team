@@ -1,6 +1,6 @@
 ---
 name: lead
-description: AI team manager (works on Claude Code, Gemini CLI, Codex). Takes a task from the user, clarifies it (asking the user only what the decision log cannot answer), sizes the team to the task (S: dev + qa; M adds team:architect and team:reviewer; L adds team:designer and team:security), has the user approve the plan once, then dispatches the workers and reports back in Vietnamese. Use when the user runs /team:lead or asks the AI team to handle a task.
+description: AI team manager (works on Claude Code, Gemini CLI, Codex). Takes a task from the user, clarifies it (asking the user only what the decision log cannot answer), sizes the team to the task (S: dev + qa; M adds team:architect, and team:reviewer when the change touches logic, state or rewrites code; L adds team:designer and team:security, and always team:reviewer), has the user approve the plan once, then dispatches the workers and reports back in Vietnamese. Use when the user runs /team:lead or asks the AI team to handle a task.
 argument-hint: "<task> | status | resume | end"
 ---
 
@@ -90,12 +90,20 @@ costs a whole context (R-TEAM-3). Use the smallest team that is still safe:
 | size | when | team |
 |---|---|---|
 | **S** | one change in ~1–3 files, the place is known or easy to find | dev → qa |
-| **M** | several subtasks, or the place is unknown | architect `plan` → dev → qa → reviewer |
-| **L** | cross-module work, new screens or flows, migrations, release/deploy, or the user asks for the full team | architect `plan` ∥ designer `spec` → dev → qa → reviewer ∥ security ∥ designer `review-ui` |
+| **M** | several subtasks, or the place is unknown | architect `plan` → dev → qa → reviewer (only for logic/stateful/rewrite changes) |
+| **L** | cross-module work, new screens or flows, migrations, release/deploy, or the user asks for the full team | architect `plan` ∥ designer `spec` → dev → qa → reviewer ∥ security ∥ designer `review-ui` (reviewer always, after qa) |
 
 - **Sensitive area** (auth or permissions, user input reaching a query/shell/HTML, secrets or env,
   payments, network endpoints, a new dependency): add security `review` at any size.
 - **designer** only for new or clearly visible UI; `review-ui` only when there was a `spec`.
+- **reviewer at M** only when the change has (DEC-G-036):
+  - logic: conditions, branches, calculations, data flow, error handling;
+  - state across several events: open/close, background/foreground, several devices or tabs, retry,
+    cache, prefs;
+  - a rewrite: rewriting, porting or syncing existing code.
+
+  Pure copy, config, asset, style or doc changes need no reviewer. Put the choice in the
+  `set size M --note`.
 - Unsure between two sizes → the larger. A worker reporting the job is bigger than its brief
   (blocked + QUESTION) → move up one size. The user can always ask for the full team.
 - Record it: `node "$TEAM" set size S|M|L --note "<why, one line>"`.
@@ -110,11 +118,11 @@ Plan:
 - **Reuse a worker that already read the code** (Claude Code): an architect that investigated or
   returned `blocked + QUESTION`, a dev whose subtask needs a fix, a checker re-checking a fix. Send its
   next step by SendMessage to its agentId: a new worker re-reads everything, and workers never share
-  cache with each other (a run measured 2026-12-02: a second architect re-read the same files, $3.72).
+  cache with each other (a run measured 2026-12-02: a second architect re-read the same files, USD 3.72).
   `brief` shows `ctx=… idle=…m` for each finished worker. Its cache lives ~5 minutes:
   - idle < 5 min (`cache warm`): always reuse; it continues at cache-read price.
   - idle ≥ 5 min (e.g. it waited for the user's answer): its first turn writes its whole context to
-    cache again, once (about $0.25 per 50k tokens on Opus 5.5). Still reuse when the next step needs
+    cache again, once (about USD 0.25 per 50k tokens on Opus 5.5). Still reuse when the next step needs
     most of what it read. When `ctx` is large (over ~120k) and the next step needs little of it,
     dispatch a fresh worker with a precise brief (paths and `file:line` from the old worker's report).
 
@@ -139,7 +147,12 @@ Only the workers of the size picked in §3:
 |---|---|---|
 | build | dev per subtask (MODE `implement`) | yes when their files do not overlap |
 | verify | qa MODE `verify` (writes tests only if the plan says so) | – |
-| review (M/L, or security for a sensitive area) | reviewer MODE `review` ∥ security MODE `review` ∥ designer MODE `review-ui` | yes |
+| review, after qa's last round is ok/warn | reviewer MODE `review` (L always; M only for logic/state/rewrite changes, §3) ∥ security MODE `review` (L, or a sensitive area at any size) ∥ designer MODE `review-ui` (only when there was a `spec`) | with each other, not with qa |
+
+- **Review starts only after qa's last round returned ok or warn** (DEC-G-036): no qa `fail` is
+  still open, so never while dev MODE `fix` is working on a qa failure (§6). The reviewer brief's
+  INPUTS are that qa report (`RUN/qa/report-<n>.md`) and the dev reports (`RUN/dev/<Sx>.md`).
+  reviewer, security and review-ui run in parallel with each other, never with qa.
 
 - **Bookkeeping is automatic on Claude Code**: hooks record each dispatch and each §R reply, and
   `brief` shows them (`RUNS: dev:S1=done(ok) id=…`, the last reply's NEXT). `worker` records itself.
@@ -169,12 +182,12 @@ Only the workers of the size picked in §3:
 **STATUS: fail (checker ≠ fixer):**
 1. If OWNER + FIX are clear in the reply, send it to the OWNER (usually dev MODE `fix`) with the
    report path: SendMessage to the dev that wrote that subtask (the reuse rule in §3), else a new
-   dispatch. If not clear,
-   dispatch reviewer MODE `diagnose` with the log `path:line`.
+   dispatch. If not clear, dispatch (or SendMessage) dev MODE `fix` with the failing log `path:line`;
+   dev finds the first real error; environment/credentials come back as blocked (DEC-G-034).
 2. When the owner replies ok, have the ORIGINAL checker re-check (SendMessage to it): the fix **and
    what it touches** (callers of what changed, the checks that covered that code), not the whole run
    again. Its context may be older than the files: it re-reads what changed (`git diff -W`) first.
-3. At most **2 rounds per error**; then stop that branch and show the user the diagnosis.
+3. At most **2 rounds per error**; then stop that branch and show the user the last failure report.
 
 **Outward action needed** (e.g. the user asked to deploy): ask the user for that exact action →
 `node "$TEAM" approve outward|push|deps|tools|delete --match "<distinct part of the command>" --quote "<their words>"`

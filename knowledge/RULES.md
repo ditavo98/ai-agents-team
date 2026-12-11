@@ -277,3 +277,8 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Rule:** Việc phải ghi vào worktree/thư mục khác ROOT (vd port sang nhánh prod ở worktree riêng): trước khi dispatch dev, bảo user mở phiên /team:lead tại thư mục đó; guard G5 chặn ghi ngoài ROOT
 **Why:** dev bị chặn 12/12 Edit vào vibex-apps-prod, tốn một lượt dev (2026-12-07)
 **Source:** incident: .team/runs/20261207-1558-port-qua-production-vibex-aladdinx-doi-d/dev/S1.md (dev-2, 2026-12-07)
+
+### R-TEAM-7 · roles: manager, architect
+**Rule:** Work that must happen in another git worktree is handed off to a session opened in that worktree; never dispatch workers to write there from this session
+**Why:** The guard's ROOT is the session's own worktree and team.mjs worker has no cwd option, so a dev dispatched to another worktree is blocked at its first write (one wasted dispatch) (2026-12-10)
+**Source:** incident: /Volumes/ExtremeSSD/zombierush/.team/runs/20261210-1045-review-giao-dien-model-nhan-vat-nhin-rat/handoff-artspike.md (dev-5 blocked, 2026-12-10)

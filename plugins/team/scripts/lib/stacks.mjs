@@ -339,8 +339,6 @@ function flutterGuidance(st, role, cfg) {
       `MODE init: \`init\` already filled the config from \`node "$TEAM" detect\`. Verify each value: commands run from the app dir${st.fvm ? ' through fvm' : ''}, generated-code globs (headers "GENERATED CODE - DO NOT MODIFY BY HAND", "DO NOT EDIT"), dart-define/env files in secret_globs.`,
     ],
     reviewer: [
-      'A changed generated file (`*.g.dart`, `*.freezed.dart`, l10n output) must come with its source change (regenerated, not hand-edited).',
-      'pubspec.yaml / pubspec.lock / Podfile.lock changes need an approved dependency change (G8/G9).',
       'Flutter correctness: `BuildContext` used across an `await` without a `mounted` check, controllers/streams/timers not disposed, `setState` after dispose, Android/iOS parity, per-flavor values kept. Missing `const` is not a finding.',
       `Static check: \`${pre}dart analyze <changed files>\`.`,
     ],

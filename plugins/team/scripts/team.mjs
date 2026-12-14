@@ -11,6 +11,8 @@ import {
   exists, isDir, today, nowIso, findSecret, mask, parseEntries, nextId, RULE_HEAD, DEC_HEAD, ledgerPaths, readText,
   home, userDir, saveHome, briefProblem, frontmatter, stripFrontmatter,
   workersDir, keySlug, workerMetas, extractReply, replyFields, knowledgeHome, knowledgeFix,
+  worktreesDir, runWorktree, AI_TRAILER, REGENERABLE, isSecretPath, matchAny,
+  resolveRun, activeRuns, bindSession, envSessionId, sessionFile,
 } from './lib/common.mjs';
 import {
   WORKER_HOSTS, ALL_HOSTS, detectHost, workerCommand, guardStatus, onPath, contextOutput,
@@ -39,13 +41,22 @@ const fail = (msg) => { throw new UsageError(msg); };
 const out = (s = '') => process.stdout.write(s + '\n');
 
 const ROOT = findProjectRoot(process.env.TEAM_PROJECT || process.cwd());
+// which run this call works on (several can be active, one per manager session): see resolveRun in common.mjs.
+// `--run-id <id>` on any command picks one explicitly (hosts whose shell does not know its session id).
+const HINT = { sid: envSessionId(), cwd: process.cwd(), env: process.env, run: null };
+const SID = HINT.sid;
 const VAGUE = /^\s*(n\/?a|none|unknown|assum\w*|guess\w*|tbd|todo|-+|\?+|common sense|obvious|best practice|i think|probably)\s*$/i;
 
 function requireTeam() { if (!hasTeam(ROOT)) fail(`No .team/ in ${ROOT}. Run: node "${TEAM_BIN}" init`); }
 function requireRun() {
   requireTeam();
-  const id = currentRunId(ROOT);
-  if (!id) fail('No active run. Start one: team.mjs start "<task>"');
+  const r = resolveRun(ROOT, HINT);
+  const id = r.id;
+  if (!id) {
+    if (r.missing) fail(`Run ${r.missing} not found. Active runs: ${r.active.join(', ') || 'none'}`);
+    if (r.active.length) fail(`${r.active.length} runs are active (${r.active.join(', ')}), each managed by its own session, and this session is tied to none of them. Pass --run-id <id>, or resume <id>.`);
+    fail('No active run. Start one: team.mjs start "<task>"');
+  }
   const st = loadStatus(ROOT, id);
   if (!st) fail(`Run ${id} has no status.json`);
   return { id, st, dir: runDir(ROOT, id) };
@@ -75,7 +86,7 @@ const NOT_SHARED_YET = 'Only on this machine until the ai-agents-team repo is co
 
 // ---------------------------------------------------------------- knowledge: loaded? shared with other machines?
 // knowledge/ is read straight from a git clone of this repo. A lesson or global decision recorded here reaches
-// other machines only after commit + push here and pull there; the team never commits on its own (DEC-G-002).
+// other machines only after commit + push here and pull there; the team never commits it on its own (R-GIT-2).
 const HISTORY_FILE = 'DESIGN-HISTORY.md';
 const LEDGERS = ['RULES.md', 'DECISIONS.md', HISTORY_FILE];
 function knowledgeSync() {
@@ -136,7 +147,7 @@ function cmdKnowledge() {
   if (s.behind) out(`- ${s.behind} commit(s) from other machines not pulled yet (as of the last fetch): git -C "${s.dir}" pull --ff-only`);
   if (s.changed.length || s.ahead) {
     out(`- not on other machines yet: ${[s.changed.length ? `uncommitted ${s.ids.length ? s.ids.join(', ') : s.changed.join(', ')}` : '', s.ahead ? `${s.ahead} commit(s) not pushed` : ''].filter(Boolean).join('; ')}`);
-    out('To share them (ask the user first: commit and push need their yes, DEC-G-002):');
+    out('To share them (ask the user first: commit and push need their yes, R-GIT-2):');
     if (s.changed.length) {
       out(`  git -C "${s.dir}" add ${s.changed.join(' ')}`);
       out(`  git -C "${s.dir}" commit -m "knowledge: ${s.ids.length ? `add ${s.ids.join(', ')}` : 'update ledgers'}"`);
@@ -193,9 +204,12 @@ function cmdDesignHistory({ pos, opt }) {
   for (const l of rows.slice(-n)) out(l);
 }
 
+/** Add lines to the repo's local exclude file (never .gitignore). Only when `root` is the top of its git checkout. */
 function addGitExclude(root, lines) {
-  const ex = path.join(root, '.git', 'info', 'exclude');
-  if (!isDir(path.join(root, '.git'))) return false;
+  if (!isGitTop(root)) return false;
+  const r = git(['rev-parse', '--git-path', 'info/exclude'], root); // a linked worktree shares the main repo's exclude
+  if (!r.ok) return false;
+  const ex = path.resolve(root, r.out);
   const cur = readText(ex);
   const add = lines.filter((l) => !cur.split('\n').includes(l));
   if (add.length) { fs.mkdirSync(path.dirname(ex), { recursive: true }); fs.appendFileSync(ex, (cur.endsWith('\n') || !cur ? '' : '\n') + add.join('\n') + '\n'); }
@@ -224,14 +238,14 @@ function cmdInit({ opt }) {
   if (!exists(path.join(td, 'RULES.md'))) {
     fs.writeFileSync(path.join(td, 'RULES.md'), `# Project rules (R-*)\n\nProject-only lessons. Written via \`team.mjs lesson add --scope project\`.\n\n## Entries\n`);
   }
-  const excluded = addGitExclude(root, ['.team/runs/', '.team/state/']);
+  const excluded = addGitExclude(root, ['.team/runs/', '.team/state/', '.team/worktrees/']);
   out(`initialised ${td}`);
   out(`detected stack: ${stackLine(st)}`);
   out(`detected commands: ${JSON.stringify(Object.fromEntries(Object.entries(cfg.commands).filter(([, v]) => v)))}`);
   for (const p of cfg.protected_paths) out(`detected protected: ${p.glob} → fix via ${p.fix_via}`);
   if (cfg.secret_globs.length) out(`detected secret_globs: ${cfg.secret_globs.join(', ')}`);
   if (cfg.notes) out(`notes: ${cfg.notes}`);
-  out(excluded ? 'added .team/runs/ and .team/state/ to .git/info/exclude (local only; .gitignore untouched)' : 'not a git repo: nothing excluded');
+  out(excluded ? 'added .team/runs/, .team/state/ and .team/worktrees/ to .git/info/exclude (local only; .gitignore untouched)' : 'not a git repo: nothing excluded');
   out('CONFIRM WITH THE USER before work starts: stack, commands, protected_paths (generated/synced code), approval mode (plan|auto|phase).');
 }
 /** Which stack this repo is, and the config values that follow from it. Changes nothing unless --out. */
@@ -292,6 +306,8 @@ function cmdConfig({ opt }) {
   if (sp) fail(sp);
   const wp = workersConfigProblem(cfg.workers);
   if (wp) fail(wp);
+  const gp = gitConfigProblem(cfg.git);
+  if (gp) fail(gp);
   if (changed.length) { writeJSON(f, cfg); out(`config updated: ${changed.join(', ')}`); }
   out(JSON.stringify(loadConfig(ROOT), null, 2));
 }
@@ -303,31 +319,61 @@ function cmdStart({ pos, opt }) {
   if (!task) fail('Usage: team.mjs start "<task in the user\'s words>" [--host claude|gemini|codex|generic]');
   const host = opt.host && opt.host !== true ? String(opt.host) : detectHost();
   if (host && !ALL_HOSTS.includes(host)) fail(`--host ${ALL_HOSTS.join('|')}`);
-  const cur = currentRunId(ROOT);
-  if (cur && !loadStatus(ROOT, cur)?.ended) fail(`Run ${cur} is still active. Ask the user: continue (team.mjs resume) or close it (team.mjs end --status cancelled).`);
+  // one run per manager session; more tasks in parallel = more sessions, each with its own run and worktree
+  const mine = SID ? readJSON(sessionFile(SID)) : null;
+  const cur = mine?.root === ROOT ? mine.run : null;
+  if (cur && loadStatus(ROOT, cur) && !loadStatus(ROOT, cur).ended) {
+    fail(`Run ${cur} is still active in this session. Ask the user: continue it (team.mjs resume), close it (team.mjs end --status cancelled), `
+      + 'or run the new task in parallel from a new session (a new chat: /team:lead <task>).');
+  }
   const d = new Date();
   const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}-${String(d.getHours()).padStart(2, '0')}${String(d.getMinutes()).padStart(2, '0')}`;
-  const id = `${stamp}-${slugify(task)}`;
+  fs.mkdirSync(path.join(teamDir(ROOT), 'runs'), { recursive: true });
+  let id = `${stamp}-${slugify(task)}`;
+  for (let n = 2; ; n++) { // parallel sessions may start the same task in the same minute: claim the folder exclusively
+    try { fs.mkdirSync(runDir(ROOT, id)); break; } catch (e) { if (e.code !== 'EEXIST' || n > 99) throw e; id = `${stamp}-${slugify(task)}-${n}`; }
+  }
   const dir = runDir(ROOT, id);
   fs.mkdirSync(path.join(dir, 'logs'), { recursive: true });
   const cfg = loadConfig(ROOT);
   fs.writeFileSync(path.join(dir, 'TASK.md'), `# Task\n\n${task}\n\n_Started ${nowIso()} · approval mode: ${opt.approval || cfg.approval}_\n`);
-  saveStatus(ROOT, id, {
+  const st = {
     id, task, created: nowIso(), host: host || null, approval: opt.approval || cfg.approval, plan_approved: false,
-    phases: {}, agents: {}, next: 'clarify', decisions: [], ended: null,
-  });
-  fs.writeFileSync(path.join(teamDir(ROOT), 'runs', 'CURRENT'), id + '\n');
+    phases: {}, agents: {}, next: 'clarify', decisions: [], ended: null, worktree: null,
+  };
+  // its own worktree + branch, so runs never mix their changes with each other or with the user's (DEC-G-038)
+  const wt = !cfg.git.worktree ? { none: 'config git.worktree is false' } : opt['no-worktree'] ? { none: 'started with --no-worktree' } : setupWorktree(id, cfg, opt);
+  if (wt.none) st.worktree_none = wt.none; else st.worktree = wt;
+  saveStatus(ROOT, id, st);
+  bindSession(SID, ROOT, id);
+  HINT.run = id;
+  if (st.worktree) {
+    const dirty = mainCheckoutChanges();
+    if (dirty.length) {
+      out(`NOTE: the main checkout has ${dirty.length} uncommitted change(s) (${dirty.slice(0, 5).join(', ')}${dirty.length > 5 ? ', …' : ''}): `
+        + `they are NOT in this run's worktree, which starts from ${st.worktree.base}@${st.worktree.base_sha}. Tell the user; if the task builds on them, `
+        + 'they commit them first and the run restarts (end --status cancelled, start again).');
+    }
+  } else if (cfg.git.worktree && !opt['no-worktree']) {
+    out(`WARNING: no worktree for this run (${wt.none}). The team works in the main checkout, uncommitted, the old way. Tell the user.`);
+  }
   cmdBrief({ opt: {} });
 }
 function cmdResume({ pos, opt }) {
   requireTeam();
-  const id = pos[0] || currentRunId(ROOT);
+  const id = pos[0] || resolveRun(ROOT, HINT).id;
   if (!id || !loadStatus(ROOT, id)) fail('No run to resume. Runs: ' + listRuns().join(', '));
   const st = loadStatus(ROOT, id);
   if (opt.host && opt.host !== true) { if (!ALL_HOSTS.includes(String(opt.host))) fail(`--host ${ALL_HOSTS.join('|')}`); st.host = String(opt.host); }
   st.ended = null;
+  if (st.worktree?.path && !isDir(st.worktree.path)) {
+    git(['worktree', 'prune']);
+    const r = git(['worktree', 'add', st.worktree.path, st.worktree.branch]);
+    out(r.ok ? `worktree re-created at ${st.worktree.path} (branch ${st.worktree.branch})` : `WARNING: worktree ${st.worktree.path} is gone and could not be re-created: ${firstLine(r.err)}`);
+  }
   saveStatus(ROOT, id, st);
-  fs.writeFileSync(path.join(teamDir(ROOT), 'runs', 'CURRENT'), id + '\n');
+  bindSession(SID, ROOT, id);
+  HINT.run = id;
   cmdBrief({ opt: {} });
 }
 function listRuns() {
@@ -337,8 +383,15 @@ function cmdEnd({ opt }) {
   const { id, st } = requireRun();
   st.ended = nowIso(); st.result = opt.status || 'done';
   saveStatus(ROOT, id, st);
-  try { fs.unlinkSync(path.join(teamDir(ROOT), 'runs', 'CURRENT')); } catch { /* ignore */ }
+  if (SID && readJSON(sessionFile(SID))?.run === id) bindSession(SID, ROOT, null);
+  try { if (readText(path.join(teamDir(ROOT), 'runs', 'CURRENT')).trim() === id) fs.unlinkSync(path.join(teamDir(ROOT), 'runs', 'CURRENT')); } catch { /* ignore */ } // pre-0.8 marker
   out(`run ${id} closed (${st.result}). Manager mode off for this session.`);
+  const w = st.worktree;
+  if (w?.path && isDir(w.path)) {
+    const left = shipFiles(w.path, loadConfig(ROOT)).take.length;
+    if (st.pr && !left) out(`worktree kept at ${w.path} while PR ${st.pr.url} is open (conflicts later: resume ${id}, ship again). Clean up merged ones: node "${TEAM_BIN}" worktree prune`);
+    else out(`NOTE: this run's work is only in ${w.path} (branch ${w.branch}${left ? `, ${left} uncommitted change(s)` : ''}), not in a PR. Tell the user.`);
+  }
   const kl = knowledgeLine(knowledgeSync());
   if (kl) out(`${kl}\nTell the user; share only on their yes.`);
 }
@@ -378,6 +431,337 @@ function cmdAgent({ pos }) {
   out(`agent ${key} = ${agentId}`);
 }
 
+// ---------------------------------------------------------------- git: one worktree + branch per run, ship = PR
+// Each run works in ROOT/.team/worktrees/<run> on branch team/<run>, cut from the base branch (DEC-G-038), so runs
+// never mix their changes with each other or with the user's own work in the main checkout. At the end `ship`
+// commits the run, merges the latest base into it (the base wins a conflict; dev resolves it in the worktree and
+// qa re-verifies), pushes the branch and opens a PR to the base (DEC-G-039). Merging the PR stays with the user.
+function git(args, cwd = ROOT) {
+  const r = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || r.error?.message || '').trim() };
+}
+const gitLines = (r) => (r.ok && r.out ? r.out.split('\n').filter(Boolean) : []);
+const firstLine = (s) => String(s || '').split('\n').find((l) => l.trim()) || '';
+const realPath = (p) => { try { return fs.realpathSync(p); } catch { return path.resolve(p); } };
+function isGitTop(root) {
+  const top = git(['rev-parse', '--show-toplevel'], root);
+  return top.ok && realPath(top.out) === realPath(root);
+}
+function gitConfigProblem(g) {
+  if (g == null) return null;
+  if (typeof g !== 'object' || Array.isArray(g)) return 'git must be an object: { "worktree", "base", "remote", "auto_pr", "copy" }';
+  for (const k of ['worktree', 'auto_pr']) if (k in g && typeof g[k] !== 'boolean') return `git.${k} must be true or false`;
+  for (const k of ['base', 'remote']) if (k in g && typeof g[k] !== 'string') return `git.${k} must be a string`;
+  if ('copy' in g && (!Array.isArray(g.copy) || g.copy.some((p) => typeof p !== 'string' || !p || path.isAbsolute(p) || p.split(/[/\\]/).includes('..')))) {
+    return 'git.copy must list paths relative to the project root (no "..", not absolute), e.g. [".env", "android/key.properties"]';
+  }
+  return null;
+}
+/** The branch a new run starts from and its PR targets: --base, config git.base, else the branch the main checkout is on. */
+function baseBranch(cfg, opt = {}) {
+  if (opt.base && opt.base !== true) return String(opt.base);
+  if (cfg.git.base) return cfg.git.base;
+  const cur = git(['symbolic-ref', '--short', '-q', 'HEAD']).out;
+  if (cur) return cur;
+  const remote = cfg.git.remote || 'origin';
+  return git(['symbolic-ref', '--short', '-q', `refs/remotes/${remote}/HEAD`]).out.replace(`${remote}/`, '');
+}
+/** git-ignored local files the build needs (config git.copy): copied, never read or printed. */
+function copyLocalFiles(cfg, wtPath) {
+  const done = [];
+  for (const rel of cfg.git.copy || []) {
+    const src = path.join(ROOT, rel); const dst = path.join(wtPath, rel);
+    if (!exists(src) || exists(dst)) continue;
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.cpSync(src, dst, { recursive: true });
+    done.push(rel);
+  }
+  return done;
+}
+/** Give run `id` its own worktree + branch. Returns the status.worktree record, or { none: "<why not>" }. */
+function setupWorktree(id, cfg, opt = {}) {
+  if (!git(['rev-parse', '--git-dir']).ok) return { none: 'not a git repo' };
+  if (!isGitTop(ROOT)) return { none: '.team/ is not at the top of the git repo' };
+  if (!git(['rev-parse', '--verify', '-q', 'HEAD']).ok) return { none: 'the repo has no commits yet' };
+  const remote = cfg.git.remote || 'origin';
+  const base = baseBranch(cfg, opt);
+  if (!base) return { none: `the main checkout is on a detached HEAD: set the base branch (node "${TEAM_BIN}" config --set git.base='"main"')` };
+  const baseRef = [base, `${remote}/${base}`].find((b) => git(['rev-parse', '--verify', '-q', `${b}^{commit}`]).ok);
+  if (!baseRef) return { none: `base branch "${base}" not found (config git.base)` };
+  const branch = `team/${id}`;
+  const wtPath = path.join(worktreesDir(ROOT), id);
+  addGitExclude(ROOT, ['.team/worktrees/']);
+  git(['worktree', 'prune']); // forget worktrees whose folder is gone
+  const add = () => (git(['rev-parse', '--verify', '-q', `refs/heads/${branch}`]).ok
+    ? git(['worktree', 'add', wtPath, branch]) : git(['worktree', 'add', '--no-track', '-b', branch, wtPath, baseRef]));
+  let r = add();
+  if (!r.ok) { // parallel starts share one repo: once seen failing under load, so retry once (the branch may exist by now)
+    sleepMs(1000);
+    git(['worktree', 'prune']);
+    try { fs.rmdirSync(wtPath); } catch { /* absent or not empty: left as is */ }
+    r = add();
+  }
+  if (!r.ok) return { none: `git worktree add failed: ${r.err.split('\n').filter((l) => l.trim() && !/^(Preparing|HEAD is now)/.test(l)).join(' | ') || firstLine(r.err)}` };
+  return {
+    path: wtPath, branch, base, base_ref: baseRef, base_sha: git(['rev-parse', '--short', 'HEAD'], wtPath).out,
+    created: nowIso(), copied: copyLocalFiles(cfg, wtPath),
+  };
+}
+function worktreeLines(st) {
+  const w = st.worktree;
+  if (!w) return [`WORKTREE: none (${st.worktree_none || 'off'}): the team works in the main checkout, uncommitted`];
+  return [
+    `WORKTREE: ${w.path} · branch ${w.branch} from ${w.base}@${w.base_sha} → PR into ${w.base}${w.copied?.length ? ` · copied ${w.copied.join(', ')}` : ''}`,
+    ...(st.pr ? [`PR: ${st.pr.url}`] : []),
+    ...(st.ship?.state ? [`SHIP: ${st.ship.state}${st.ship.files?.length ? ` · ${st.ship.files.slice(0, 6).join(', ')}` : ''} (${st.ship.at})`] : []),
+  ];
+}
+/** Uncommitted changes in the main checkout (outside .team/): they are not in a new run's worktree. */
+function mainCheckoutChanges() {
+  return gitLines(git(['status', '--porcelain', '--untracked-files=normal'])).map((l) => l.slice(3)).filter((f) => !/^"?\.team\//.test(f));
+}
+
+/** What `ship` commits: every change in the worktree except secrets, git.copy files, team state and untracked build output. */
+function shipFiles(W, cfg) {
+  const r = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: W, encoding: 'utf8' });
+  const parts = (r.stdout || '').split('\0').filter(Boolean);
+  const take = new Set(); const skip = [];
+  for (let i = 0; i < parts.length; i++) {
+    const xy = parts[i].slice(0, 2);
+    const files = [parts[i].slice(3)];
+    if (/[RC]/.test(xy[0])) files.push(parts[++i]); // rename/copy: the old path follows
+    for (const f of files) {
+      const why = isSecretPath(f, cfg.secret_globs) ? 'secret'
+        : matchAny(f, cfg.git.copy || []) ? 'local file (git.copy)'
+          : /^\.team\/(runs|state|worktrees)\//.test(f) ? 'team state'
+            : xy === '??' && f.split('/').some((seg) => REGENERABLE.has(seg)) ? 'build output' : null;
+      if (why) skip.push(`${f} (${why})`); else take.add(f);
+    }
+  }
+  return { take: [...take], skip };
+}
+function takePushToken(what, run) {
+  const f = path.join(teamDir(ROOT), 'state', 'approvals.json');
+  const list = readJSON(f, []);
+  const t = list.find((x) => !x.used_at && x.kind === 'push' && Date.now() - Date.parse(x.created) < 4 * 3600 * 1000
+    && (!x.run || x.run === run) && (!x.match || what.includes(x.match)));
+  if (!t) return null;
+  t.used_at = nowIso(); t.used_by = 'manager'; t.used_cmd = what;
+  writeJSON(f, list);
+  return t;
+}
+const ghBin = () => process.env.TEAM_GH_BIN || 'gh';
+function gh(args, cwd) {
+  const r = spawnSync(ghBin(), args, { cwd, encoding: 'utf8' });
+  return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || r.error?.message || '').trim(), missing: r.error?.code === 'ENOENT' };
+}
+/** The last qa round that ended after `since` with ok/warn: proof the merged tree was re-verified. */
+function qaSince(dir, since) {
+  return workerMetas(dir).filter((m) => m.role === 'qa' && m.status === 'done' && ['ok', 'warn'].includes(m.result) && m.ended && m.ended > since)
+    .sort((a, b) => a.ended.localeCompare(b.ended)).pop() || null;
+}
+function prBody(st, dir, target, W) {
+  const w = st.worktree;
+  const commits = gitLines(git(['log', '--no-merges', '--format=- %s', `${target}..HEAD`], W));
+  const stat = git(['diff', '--stat', `${target}...HEAD`], W).out;
+  const qa = qaSince(dir, '');
+  return [
+    st.task.trim(), '',
+    `Run \`${st.id}\` · branch \`${w.branch}\` → \`${w.base}\``, '',
+    '## Commits', ...(commits.length ? commits : ['- (merge only)']), '',
+    '## Files', '```', stat || '(none)', '```',
+    ...(qa ? ['', '## Kiểm thử', `- ${qa.key}: ${qa.result}${qa.summary ? `: ${qa.summary}` : ''}`] : []), '',
+  ].join('\n');
+}
+
+function cmdShip({ opt }) {
+  if (process.env.TEAM_ROLE) fail('ship is the manager\'s: workers never commit or push (G2).');
+  const { id, st, dir } = requireRun();
+  const cfg = loadConfig(ROOT);
+  const w = st.worktree;
+  if (!w?.path || !isDir(w.path)) {
+    fail(`run ${id} has no worktree (${st.worktree_none || 'started with --no-worktree'}): its changes are in the main checkout, uncommitted. Commit there only when the user asks (R-GIT-2).`);
+  }
+  const W = w.path;
+  const prev = st.ship || {};
+  const save = (ship) => { st.ship = { ...prev, ...ship, at: nowIso() }; saveStatus(ROOT, id, st); };
+  const message = String(opt.message && opt.message !== true ? opt.message : prev.message || '').trim();
+  if (message && AI_TRAILER.test(message)) fail('the commit message has an AI attribution trailer (DEC-G-001). Remove it.');
+  const shipNote = path.join(dir, 'ship.md');
+
+  // 0. a merge left by an earlier ship: dev has resolved it in the worktree (no markers left), qa has re-verified
+  const merging = git(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], W).ok;
+  if (merging) {
+    const unmerged = gitLines(git(['diff', '--name-only', '--diff-filter=U'], W));
+    const marked = unmerged.filter((f) => /^(<<<<<<<|>>>>>>>) /m.test(readText(path.join(W, f))));
+    if (marked.length) {
+      out('SHIP: conflict');
+      out(`Conflict markers are still in: ${marked.join(', ')} (${W}). dev MODE merge resolves them (details: ${shipNote}); then qa re-verifies; then ship again.`);
+      return;
+    }
+  }
+  if (['conflict', 'verify'].includes(prev.state)) {
+    const qa = qaSince(dir, prev.at);
+    const quote = String(opt.quote && opt.quote !== true ? opt.quote : '').trim();
+    if (!qa && !(opt['qa-skipped'] && quote.length > 1)) {
+      fail(`qa has not re-verified the worktree since the ${prev.state === 'conflict' ? 'conflict' : 'base merge'} (${prev.at}). `
+        + 'Dispatch qa MODE verify on the worktree (the run\'s ACCEPT) first, then ship again. '
+        + 'Only the user can waive it: --qa-skipped --quote "<their words>".');
+    }
+    out(qa ? `re-verified by ${qa.key} (${qa.result}) at ${qa.ended}` : `qa re-verify waived by the user: "${quote}"`);
+  }
+
+  // 1. commit the run's work (and finish the merge)
+  const { take, skip } = shipFiles(W, cfg);
+  if (skip.length) out(`not committed: ${skip.join(', ')}`);
+  if (take.length || merging) {
+    if (!merging && !message) fail('--message "<commit message in the repo\'s style, no AI trailer>" is required: there are changes to commit.');
+    for (let i = 0; i < take.length; i += 200) {
+      const a = git(['add', '-A', '--', ...take.slice(i, i + 200)], W);
+      if (!a.ok) fail(`git add failed: ${firstLine(a.err)}`);
+    }
+    const c = merging ? git(['commit', '--no-edit'], W) : git(['commit', '-m', message], W);
+    if (!c.ok) fail(`git commit failed in ${W} (a hook?): ${c.err.split('\n').slice(-6).join(' | ') || firstLine(c.out)}`);
+    out(merging ? `merge completed: ${git(['rev-parse', '--short', 'HEAD'], W).out}` : `committed ${take.length} file(s): ${git(['log', '-1', '--format=%h %s'], W).out}`);
+  }
+
+  // 2. bring in the latest base (the base wins a conflict, DEC-G-039). Fetch and push run from the main checkout:
+  // refs are shared by every worktree, and a relative remote URL (../repo.git) means the main checkout's parent.
+  const remote = cfg.git.remote || 'origin';
+  const hasRemote = git(['remote', 'get-url', remote]).ok;
+  let target = w.base;
+  if (hasRemote) {
+    let f = git(['fetch', '--quiet', remote, w.base]);
+    if (!f.ok && /lock/i.test(f.err)) { sleepMs(1500); f = git(['fetch', '--quiet', remote, w.base]); } // a parallel run fetching
+    if (f.ok) target = `${remote}/${w.base}`;
+    else out(`fetch ${remote} ${w.base} failed (${firstLine(f.err)}): merging the local ${w.base}`);
+  }
+  const incoming = gitLines(git(['rev-list', `HEAD..${target}`], W));
+  if (incoming.length) {
+    const mb = git(['merge-base', 'HEAD', target], W).out;
+    const theirs = new Set(gitLines(git(['diff', '--name-only', mb, target], W)));
+    const overlap = gitLines(git(['diff', '--name-only', mb, 'HEAD'], W)).filter((f) => theirs.has(f));
+    const m = git(['merge', '--no-edit', target], W);
+    if (!m.ok) {
+      const conflicts = gitLines(git(['diff', '--name-only', '--diff-filter=U'], W));
+      if (!conflicts.length) fail(`git merge ${target} failed in ${W}: ${firstLine(m.err) || firstLine(m.out)}`);
+      fs.writeFileSync(shipNote, [
+        `# Ship: conflict with ${target}`, '',
+        `Worktree: ${W} (branch ${w.branch}), merge of ${target} in progress.`,
+        `The base wins (DEC-G-039): keep the base side's code, re-apply on top of it only what this run needs.`, '',
+        '## Conflicted files', ...conflicts.map((f) => `- ${f}`), '',
+        `## Base commits touching them (${mb.slice(0, 7)}..${target})`,
+        ...gitLines(git(['log', '--format=- %h %s (%an)', `${mb}..${target}`, '--', ...conflicts], W)), '',
+      ].join('\n'));
+      save({ state: 'conflict', message, target, files: conflicts });
+      out('SHIP: conflict');
+      out(`${incoming.length} new commit(s) on ${target} conflict with this run in: ${conflicts.join(', ')}`);
+      out(`The merge is left in progress in ${W}. Details: ${shipNote}`);
+      out('Next: dev MODE merge (base side wins, re-apply the feature on top; files above; no staging) → qa MODE verify on the worktree'
+        + ' (the run\'s ACCEPT; + reviewer when the change has logic) → ship again.');
+      return;
+    }
+    if (overlap.length) {
+      save({ state: 'verify', message, target, files: overlap });
+      out('SHIP: needs-verify');
+      out(`Merged ${incoming.length} new commit(s) from ${target} cleanly, but they change files this run changed too: ${overlap.join(', ')}.`);
+      out('Next: qa MODE verify on the worktree (the run\'s ACCEPT) → ship again (it pushes only after that qa round).');
+      return;
+    }
+    out(`merged ${incoming.length} new commit(s) from ${target} (no file in common with this run)`);
+  }
+
+  // 3. push the run's branch and open the PR
+  const ahead = gitLines(git(['rev-list', `${target}..HEAD`], W)).length;
+  if (!ahead) { save({ state: 'nothing', message, target, files: [] }); out(`SHIP: nothing (branch ${w.branch} has no commits beyond ${target})`); return; }
+  if (!hasRemote) {
+    save({ state: 'local', message, target, files: [] });
+    out(`SHIP: local-only (no remote "${remote}"): ${ahead} commit(s) on ${w.branch}, not pushed. Tell the user.`);
+    return;
+  }
+  const what = `ship ${w.branch} → ${remote}/${w.base}`;
+  if (!cfg.git.auto_pr && !takePushToken(what, id)) {
+    save({ state: 'approval', message, target, files: [] });
+    out('SHIP: approval-needed');
+    out(`git.auto_pr is off: ask the user to push ${w.branch} and open a PR into ${w.base}, then: node "${TEAM_BIN}" approve push --match "${w.branch}" --quote "<their words>" and ship again.`);
+    return;
+  }
+  const p = git(['push', '-u', remote, `${w.branch}:${w.branch}`]);
+  if (!p.ok) fail(`git push ${remote} ${w.branch} failed: ${p.err.split('\n').slice(-4).join(' | ')}`);
+  out(`pushed ${w.branch} to ${remote} (${ahead} commit(s) ahead of ${target})`);
+  const found = gh(['pr', 'list', '--head', w.branch, '--state', 'open', '--json', 'url', '--jq', '.[0].url // ""'], W);
+  let url = found.ok ? firstLine(found.out) : '';
+  if (!url && !found.missing) {
+    const title = String(opt.title && opt.title !== true ? opt.title : firstLine(message) || firstLine(st.task)).slice(0, 120);
+    let bodyFile = opt['body-file'] && opt['body-file'] !== true ? path.resolve(String(opt['body-file'])) : '';
+    if (!bodyFile) { bodyFile = path.join(dir, 'pr-body.md'); fs.writeFileSync(bodyFile, prBody(st, dir, target, W)); }
+    if (AI_TRAILER.test(title + '\n' + readText(bodyFile))) fail(`the PR title or body (${bodyFile}) has an AI attribution line (DEC-G-001). Remove it.`);
+    const c = gh(['pr', 'create', '--base', w.base, '--head', w.branch, '--title', title, '--body-file', bodyFile], W);
+    if (c.ok) url = c.out.split('\n').map((l) => l.trim()).filter((l) => /^https?:\/\//.test(l)).pop() || firstLine(c.out);
+    else out(`gh pr create failed: ${firstLine(c.err)}`);
+  }
+  if (!url) {
+    save({ state: 'pushed', message, target, files: [] });
+    out(`SHIP: pushed (no PR${found.missing ? ': gh is not installed' : ''}). Open it on the git host: ${w.branch} → ${w.base}. Tell the user.`);
+    return;
+  }
+  st.pr = { url, branch: w.branch, base: w.base, at: nowIso() };
+  save({ state: 'done', message, target, files: [], commit: git(['rev-parse', '--short', 'HEAD'], W).out });
+  out(`SHIP: done · PR ${url}`);
+}
+
+function cmdWorktree({ pos, opt }) {
+  requireTeam();
+  const sub = pos[0] || 'show';
+  const runsWithTree = () => {
+    let names = [];
+    try { names = fs.readdirSync(worktreesDir(ROOT)).filter((n) => isDir(path.join(worktreesDir(ROOT), n))).sort(); } catch { /* none */ }
+    return names.map((n) => ({ id: n, path: path.join(worktreesDir(ROOT), n), st: loadStatus(ROOT, n) }));
+  };
+  if (sub === 'show') {
+    const id = currentRunId(ROOT, HINT);
+    const st = id ? loadStatus(ROOT, id) : null;
+    if (!st) { out('No active run.'); return; }
+    for (const l of worktreeLines(st)) out(l);
+    if (st.worktree?.path && isDir(st.worktree.path)) out(`changes not committed yet: ${shipFiles(st.worktree.path, loadConfig(ROOT)).take.length}`);
+    return;
+  }
+  if (sub === 'list') {
+    const list = runsWithTree();
+    if (!list.length) { out('no run worktrees'); return; }
+    for (const r of list) {
+      const dirty = gitLines(git(['status', '--porcelain'], r.path)).length;
+      out(`${r.id} · ${r.st?.worktree?.branch || git(['branch', '--show-current'], r.path).out || '?'} · ${r.st?.ended ? `ended (${r.st.result})` : 'active'}`
+        + ` · ${dirty ? `${dirty} uncommitted` : 'clean'}${r.st?.pr ? ` · PR ${r.st.pr.url}` : ''}`);
+    }
+    return;
+  }
+  if (sub === 'prune') {
+    // only worktrees of ended runs that are clean and whose PR is merged (gh) or whose branch is already in the base
+    const remote = loadConfig(ROOT).git.remote || 'origin';
+    for (const r of runsWithTree()) {
+      const w = r.st?.worktree;
+      const keep = (why) => out(`kept ${r.id}: ${why}`);
+      if (!r.st?.ended) { keep('run still active'); continue; }
+      if (gitLines(git(['status', '--porcelain'], r.path)).length || git(['rev-parse', '-q', '--verify', 'MERGE_HEAD'], r.path).ok) { keep('uncommitted changes or a merge in progress'); continue; }
+      let merged = false;
+      if (r.st.pr?.url) { const v = gh(['pr', 'view', r.st.pr.url, '--json', 'state', '--jq', '.state'], r.path); merged = v.ok && v.out === 'MERGED'; }
+      if (!merged && w?.branch && w?.base) {
+        if (git(['remote', 'get-url', remote]).ok) git(['fetch', '--quiet', remote, w.base]);
+        merged = [`${remote}/${w.base}`, w.base].some((b) => git(['merge-base', '--is-ancestor', w.branch, b]).ok);
+      }
+      if (!merged) { keep(r.st.pr?.url ? `PR not merged (${r.st.pr.url})` : 'branch not merged into the base'); continue; }
+      if (opt['dry-run']) { out(`would remove ${r.path}${w?.branch ? ` and branch ${w.branch}` : ''}`); continue; }
+      const rm = git(['worktree', 'remove', r.path]);
+      if (!rm.ok) { keep(`git worktree remove: ${firstLine(rm.err)}`); continue; }
+      const bd = w?.branch ? git(['branch', '-d', w.branch]) : { ok: true };
+      out(`removed ${r.path}${w?.branch ? (bd.ok ? ` and branch ${w.branch}` : ` (branch ${w.branch} kept: ${firstLine(bd.err)})`) : ''}`);
+    }
+    return;
+  }
+  fail('Usage: team.mjs worktree [show] | list | prune [--dry-run]');
+}
+
 // ---------------------------------------------------------------- brief
 function openQuestions(dir) {
   const qs = readText(path.join(dir, 'questions.jsonl')).split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
@@ -386,9 +770,17 @@ function openQuestions(dir) {
 }
 function cmdBrief({ opt }) {
   if (!hasTeam(ROOT)) { if (!opt['if-active']) out(`No .team/ in ${ROOT}.`); return; }
-  const id = currentRunId(ROOT);
+  if (opt.hook && !process.stdin.isTTY) { // a hook gets its session id on stdin
+    try { const sid = JSON.parse(fs.readFileSync(0, 'utf8') || '{}').session_id; if (sid) HINT.sid = sid; } catch { /* none */ }
+  }
+  const r = resolveRun(ROOT, HINT);
+  const id = r.id;
   const st = id ? loadStatus(ROOT, id) : null;
-  if (!st || st.ended) { if (!opt['if-active']) out('No active run.'); return; }
+  if (!st || st.ended) {
+    if (opt['if-active']) return;
+    out(!id && r.active.length > 1 ? `No run tied to this session. Active runs (one per session): ${r.active.join(', ')}. resume <id> to take one over.` : 'No active run.');
+    return;
+  }
   const dir = runDir(ROOT, id);
   const { open } = openQuestions(dir);
   const phases = Object.entries(st.phases).map(([k, v]) => `${k}=${v.status}${v.note ? ` (${v.note.slice(0, 60)})` : ''}`).join(' · ') || '(none yet)';
@@ -413,6 +805,7 @@ function cmdBrief({ opt }) {
     `STACK: ${stackLine(cfg.stack || detectStack(ROOT))}${cfg.stack ? '' : ' (detected now; not in config.json)'}`,
     `TASK: ${st.task.split('\n')[0].slice(0, 200)}`,
     `RUN: ${dir}`,
+    ...worktreeLines(st),
     `APPROVAL: ${st.approval} · plan approved: ${st.plan_approved ? `yes ("${(st.plan_approved_quote || '').slice(0, 60)}")` : 'no'}`
       + ` · SIZE: ${st.size ? `${st.size}${st.size_note ? ` (${st.size_note.slice(0, 80)})` : ''}` : 'not set'}`,
     `PHASES: ${phases}`,
@@ -421,6 +814,7 @@ function cmdBrief({ opt }) {
     `NEXT: ${st.next || '-'}${last && (!st.next_at || last.ended > st.next_at) ? ` · last reply ${last.key} (${last.result}) says: ${last.next}` : ''}`,
     `OPEN QUESTIONS: ${open.map((q) => `${q.id}(${q.agent}): ${q.q.slice(0, 80)}`).join(' | ') || '-'}`,
     `DECISIONS THIS RUN: ${st.decisions.join(', ') || '-'}`,
+    ...((others) => (others.length ? [`OTHER RUNS ACTIVE (their own sessions and worktrees; not yours): ${others.join(', ')}`] : []))(activeRuns(ROOT).filter((x) => x !== id)),
   ];
   const kl = knowledgeLine(knowledgeSync());
   if (kl) lines.push(kl);
@@ -430,8 +824,9 @@ function cmdBrief({ opt }) {
 function cmdBriefTemplate({ pos }) {
   const role = pos[0];
   if (!ROLES.includes(role)) fail(`Usage: team.mjs brief-template <${ROLES.join('|')}>`);
-  const id = currentRunId(ROOT);
+  const id = currentRunId(ROOT, HINT);
   const dir = id ? runDir(ROOT, id) : '<run dir>';
+  const wt = runWorktree(ROOT, HINT);
   const limits = {
     architect: `may write ${dir}/PLAN.md, ${dir}/notes/, ${dir}/config-proposal.* only`,
     dev: 'may edit: <files/dirs of this subtask>; nothing else',
@@ -445,6 +840,7 @@ function cmdBriefTemplate({ pos }) {
     `ROLE: ${role}   MODE: <mode if the role has modes>`,
     `RUN: ${dir}`,
     `TEAM: ${TEAM_BIN}`,
+    ...(wt ? [`CODE ROOT: ${wt} (this run's git worktree: read, edit and run project commands only there)`] : []),
     `INPUTS: <paths/ids only: node "${TEAM_BIN}" plan S2 (never the whole PLAN.md), src/foo.ts:40-90, Q3 answer, DEC-P-004>`,
     `CONTEXT: <facts the worker cannot find itself, ≤5 lines; never paste file contents>`,
     `DECISIONS: <DEC ids that apply, or none>`,
@@ -534,7 +930,7 @@ function cmdPlan({ pos, opt }) {
 // ---------------------------------------------------------------- usage: tokens of a run (Claude transcripts)
 function cmdUsage({ pos, opt }) {
   requireTeam();
-  const id = pos[0] || currentRunId(ROOT) || listRuns().pop();
+  const id = pos[0] || currentRunId(ROOT, HINT) || listRuns().pop();
   const st = id ? loadStatus(ROOT, id) : null;
   if (!st) fail(`No run found${pos[0] ? `: ${pos[0]}` : ''}. Runs: ${listRuns().join(', ') || '-'}`);
   const { rows, total } = runUsage(ROOT, runDir(ROOT, id), st);
@@ -611,7 +1007,7 @@ function cmdApprove({ pos, opt }) {
   }
   const f = path.join(teamDir(ROOT), 'state', 'approvals.json');
   const list = readJSON(f, []);
-  const tok = { id: `A${list.length + 1}`, kind, match: opt.match && opt.match !== true ? String(opt.match) : '', quote, run: currentRunId(ROOT), created: nowIso(), used_at: null };
+  const tok = { id: `A${list.length + 1}`, kind, match: opt.match && opt.match !== true ? String(opt.match) : '', quote, run: currentRunId(ROOT, HINT), created: nowIso(), used_at: null };
   list.push(tok);
   writeJSON(f, list);
   out(`approval ${tok.id}: ${kind}${tok.match ? ` matching "${tok.match}"` : ''}. One use, valid 4h.`);
@@ -680,7 +1076,7 @@ function cmdDecide({ opt }) {
     '',
   ].join('\n');
   fs.writeFileSync(file, body.replace(/\n*$/, '\n\n') + entry);
-  const id0 = currentRunId(ROOT);
+  const id0 = currentRunId(ROOT, HINT);
   if (id0 && hasTeam(ROOT)) { const st = loadStatus(ROOT, id0); if (st) { st.decisions.push(id); saveStatus(ROOT, id0, st); } }
   out(`${id} recorded (${status}) → ${file}`);
   if (scope === 'global') out(NOT_SHARED_YET);
@@ -783,6 +1179,13 @@ function cmdOnboard({ opt }) {
   if (hasTeam(ROOT)) {
     out('\n## Project config (.team/config.json)');
     out(`root: ${ROOT}`);
+    const wt = runWorktree(ROOT, HINT);
+    if (wt) {
+      const w = loadStatus(ROOT, currentRunId(ROOT, HINT))?.worktree || {};
+      out(`code root: ${wt}  ← this run's git worktree (branch ${w.branch}, PR into ${w.base})`);
+      out(`  Read, edit and build ONLY here: absolute paths under it; commands as \`cd "${wt}" && <cmd>\`; git as \`git -C "${wt}" diff\`.`);
+      out(`  ${ROOT} itself is the main checkout (the user's tree): the guard refuses project files there (G5). Never stage or commit: the manager ships the branch.`);
+    }
     out(`commands: ${Object.entries(cfg.commands).filter(([, v]) => v).map(([k, v]) => `${k}=\`${v}\``).join(' · ') || '(none set: ask)'}`);
     out(`protected (never hand-edit): ${(cfg.protected_paths || []).map((p) => (typeof p === 'string' ? p : `${p.glob}${p.fix_via ? ` → fix via ${p.fix_via}` : ''}`)).join(' · ') || '(none)'}`);
     if (role === 'qa') out(`your write lane: ${(cfg.lanes.qa || []).join(', ')} + .team/runs/**`);
@@ -899,7 +1302,7 @@ function cmdWorker({ pos, opt }) {
   if (!opt.child) { st.agents[key] = `${host}:${slug}`; saveStatus(ROOT, id, st); }
 
   if (opt.bg) {
-    const args = [TEAM_BIN, 'worker', role, '--host', host, '--key', key, '--brief-file', briefFile, '--child'];
+    const args = [TEAM_BIN, 'worker', role, '--host', host, '--key', key, '--brief-file', briefFile, '--child', '--run-id', id];
     if (opt.model && opt.model !== true) args.push('--model', String(opt.model));
     if (opt.unguarded) args.push('--unguarded');
     const child = spawn(process.execPath, args, { cwd: ROOT, detached: true, stdio: 'ignore', env: { ...process.env, TEAM_PROJECT: ROOT } });
@@ -1164,6 +1567,8 @@ function cmdLint({ opt }) {
       if (sp) problems.push(['error', cfgFile, sp]);
       const wp = workersConfigProblem(raw.workers);
       if (wp) problems.push(['error', cfgFile, wp]);
+      const gp = gitConfigProblem(raw.git);
+      if (gp) problems.push(['error', cfgFile, gp]);
     }
   }
   const errors = problems.filter((p) => p[0] === 'error');
@@ -1183,8 +1588,15 @@ playbook [--host claude|gemini|codex|generic] [args]   the manager playbook (ent
 init [--force]                           create .team/ in this repo: detects the stack and fills the config from it
 detect [--out proposal.json]             which stack this repo is (flutter, js, …) and the config it implies (changes nothing)
 config [--from proposal.json] [--set key=<json>]   show / update .team/config.json
-start "<task>" [--approval plan|auto|phase] [--host h]   open a run (marks this session as manager)
+start "<task>" [--approval plan|auto|phase] [--host h] [--base <branch>] [--no-worktree]
+                                         open a run (marks this session as manager) in its own git worktree + branch;
+                                         one run per session, any number of sessions in parallel
+--run-id <id>                            (any command) the run to act on, when the shell cannot tell its session
 resume [run-id] [--host h] · end [--status done|cancelled]
+ship --message "<commit msg>" [--title t] [--body-file f] [--qa-skipped --quote "<user's words>"]
+                                         commit the run's worktree, merge the latest base (stops on conflict or overlap
+                                         until qa re-verifies), push the branch, open the PR (gh)
+worktree [show] | list | prune [--dry-run]   the run's worktree · all of them · remove clean ones whose PR is merged
 brief [--if-active] [--hook]             compact state of the active run
 brief-template <role>                    skeleton of a self-contained worker brief
 plan <S1[,S2…]> | --all | --summary     a worker's part of PLAN.md (+ what it depends on) | every subtask | the manager's view
@@ -1212,13 +1624,15 @@ const CMDS = {
   'brief-template': cmdBriefTemplate, plan: cmdPlan, usage: cmdUsage, phase: cmdPhase, set: cmdSet, agent: cmdAgent, question: cmdQuestion,
   answer: cmdAnswer, approve: cmdApprove, approvals: cmdApprovals, decide: cmdDecide, decisions: cmdDecisions,
   lesson: cmdLesson, rules: cmdRules, 'design-history': cmdDesignHistory, onboard: cmdOnboard, lint: cmdLint,
-  worker: cmdWorker, wait: cmdWait, workers: cmdWorkers, kill: cmdKill, playbook: cmdPlaybook, install: cmdInstall,
+  ship: cmdShip, worktree: cmdWorktree, worker: cmdWorker, wait: cmdWait, workers: cmdWorkers, kill: cmdKill, playbook: cmdPlaybook, install: cmdInstall,
 };
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === 'help' || cmd === '--help') { out(HELP); process.exit(0); }
 if (!CMDS[cmd]) { out(`unknown command: ${cmd}\n\n${HELP}`); process.exit(2); }
 try {
-  CMDS[cmd](parseArgs(rest));
+  const args = parseArgs(rest);
+  if (args.opt['run-id'] && args.opt['run-id'] !== true) HINT.run = String(args.opt['run-id']);
+  CMDS[cmd](args);
 } catch (e) {
   if (e instanceof UsageError) { process.stderr.write(`team.mjs ${cmd}: ${e.message}\n`); process.exit(2); }
   throw e;

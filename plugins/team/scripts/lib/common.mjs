@@ -66,9 +66,15 @@ export function knowledgeFix(teamBin) {
   return `git clone the ai-agents-team repo (or mount it), then: node "${teamBin}" setup --home <repo>/knowledge`;
 }
 
-/** Project root = nearest ancestor with .team/, else nearest with .git, else start. */
+/**
+ * Project root = nearest ancestor with .team/, else nearest with .git, else start.
+ * Inside a run's worktree (`<root>/.team/worktrees/<run>/…`) it is still the main checkout `<root>`: runs,
+ * config and ledgers live there, even when the branch carries its own committed `.team/`.
+ */
 export function findProjectRoot(start) {
   const begin = path.resolve(start || process.cwd());
+  const wt = /^(.*?)[/\\]\.team[/\\]worktrees[/\\][^/\\]+(?:[/\\]|$)/.exec(begin);
+  if (wt && isDir(path.join(wt[1], '.team'))) return wt[1];
   let dir = begin;
   let gitRoot = null;
   for (;;) {
@@ -82,6 +88,8 @@ export function findProjectRoot(start) {
 }
 export function teamDir(root) { return path.join(root, '.team'); }
 export function hasTeam(root) { return isDir(teamDir(root)); }
+/** Where each run's git worktree lives: `<root>/.team/worktrees/<run id>` (kept out of git by .git/info/exclude). */
+export function worktreesDir(root) { return path.join(teamDir(root), 'worktrees'); }
 
 // ---------- project config ----------
 export const DEFAULT_CONFIG = {
@@ -99,6 +107,14 @@ export const DEFAULT_CONFIG = {
   secret_globs: [],
   outward_commands: [], // extra regex strings that need an approval token
   workers: {}, // role|"default" → host CLI that runs it (claude | gemini | codex); empty = the manager's own host
+  // each run works in its own git worktree + branch, and `team.mjs ship` opens a PR to the base (DEC-G-038, DEC-G-039)
+  git: {
+    worktree: true, // false = the team works in the main checkout, uncommitted (the old way)
+    base: '', // branch the run starts from and the PR targets; '' = the branch the main checkout is on at `start`
+    remote: 'origin',
+    auto_pr: true, // ship pushes the run's branch and opens the PR without asking again; false = needs `approve push`
+    copy: [], // git-ignored local files the build needs (e.g. ".env"), copied into each new worktree, never read
+  },
   notes: '',
 };
 export function loadConfig(root) {
@@ -109,6 +125,7 @@ export function loadConfig(root) {
     lanes: { ...DEFAULT_CONFIG.lanes, ...(user.lanes || {}) },
     language: { ...DEFAULT_CONFIG.language, ...(user.language || {}) },
     workers: { ...DEFAULT_CONFIG.workers, ...(user.workers || {}) },
+    git: { ...DEFAULT_CONFIG.git, ...(user.git || {}) },
     stack: typeof user.stack === 'string' ? { name: user.stack, dir: '' } : (user.stack || null),
   };
 }
@@ -139,19 +156,62 @@ export function frontmatter(text) {
 export function stripFrontmatter(text) { return String(text).replace(/^---\n[\s\S]*?\n---\n?/, ''); }
 
 // ---------- runs ----------
-export function currentRunId(root) {
-  try { return fs.readFileSync(path.join(teamDir(root), 'runs', 'CURRENT'), 'utf8').trim() || null; } catch { return null; }
-}
+// Many runs can be active in one project at the same time: one per manager session (a chat, a terminal), each in
+// its own git worktree. A session is bound to its run in ~/.ai-agents-team/state/sessions/<session id>.json; the
+// session's subagents share its id, CLI workers carry TEAM_RUN.
 export function runDir(root, id) { return path.join(teamDir(root), 'runs', id); }
 export function loadStatus(root, id) { return readJSON(path.join(runDir(root, id), 'status.json'), null); }
 export function saveStatus(root, id, st) { writeJSON(path.join(runDir(root, id), 'status.json'), st); }
 
-/** Folder of the active (not ended) run in this project, or null. */
-export function activeRunDir(root) {
+export const sessionFile = (sid) => path.join(stateDir(), 'sessions', `${String(sid).replace(/[^\w.-]/g, '_')}.json`);
+/** This session's id as its shell sees it: Claude Code sets CLAUDE_CODE_SESSION_ID (the id its hooks get). */
+export function envSessionId(env = process.env) {
+  return env.TEAM_SESSION || env.CLAUDE_CODE_SESSION_ID || null;
+}
+/** Tie a session to the run it manages (run = null: to none). Keeps the rest of the record (manager mark). */
+export function bindSession(sid, root, run) {
+  if (!sid || !root) return;
+  const old = readJSON(sessionFile(sid)) || {};
+  writeJSON(sessionFile(sid), { ...(old.root === root ? old : {}), root, run: run || null, via: old.via || 'team.mjs', marked_at: nowIso() });
+}
+/** Runs of this project that have not ended, oldest first. */
+export function activeRuns(root) {
+  let names = [];
+  try { names = fs.readdirSync(path.join(teamDir(root), 'runs')); } catch { return []; }
+  return names.filter((n) => { const st = loadStatus(root, n); return st && !st.ended; }).sort();
+}
+const defaultHint = () => ({ sid: envSessionId(), cwd: process.cwd(), env: process.env });
+/**
+ * Which run a caller works on: an explicit id (--run-id), TEAM_RUN (CLI workers), the session's binding
+ * (a manager session and its subagents), a cwd inside a run's worktree, else the only active run.
+ * → { id, why } | { id: null, active: [ids], missing?: id }
+ */
+export function resolveRun(root, hint = defaultHint()) {
+  const { run, sid, cwd, env = {} } = hint;
+  const has = (id) => !!id && !!loadStatus(root, id);
+  if (run) return has(run) ? { id: run, why: 'explicit' } : { id: null, missing: run, active: activeRuns(root) };
+  if (env.TEAM_RUN && has(path.basename(env.TEAM_RUN))) return { id: path.basename(env.TEAM_RUN), why: 'TEAM_RUN' };
+  const s = sid ? readJSON(sessionFile(sid)) : null;
+  if (s?.run && s.root === root && has(s.run)) return { id: s.run, why: 'session' }; // may have ended: never another session's run
+  const m = cwd ? /[/\\]\.team[/\\]worktrees[/\\]([^/\\]+)/.exec(cwd) : null;
+  if (m && has(m[1])) return { id: m[1], why: 'cwd' };
+  const active = activeRuns(root);
+  return active.length === 1 ? { id: active[0], why: 'only active run' } : { id: null, active };
+}
+export function currentRunId(root, hint) { return hasTeam(root) ? resolveRun(root, hint).id : null; }
+
+/** Folder of the caller's run when it is active (not ended), or null. */
+export function activeRunDir(root, hint) {
   if (!root || !hasTeam(root)) return null;
-  const id = currentRunId(root);
+  const id = currentRunId(root, hint);
   const st = id ? loadStatus(root, id) : null;
   return st && !st.ended ? runDir(root, id) : null;
+}
+/** The caller's active run's git worktree (absolute path), or null when the run works in the main checkout. */
+export function runWorktree(root, hint) {
+  const dir = activeRunDir(root, hint);
+  const p = dir ? readJSON(path.join(dir, 'status.json'), {})?.worktree?.path : null;
+  return p && isDir(p) ? p : null;
 }
 
 // ---------- worker records: RUN/workers/<key>.json ----------
@@ -286,6 +346,15 @@ export function findSecret(text) {
   return null;
 }
 export function mask(s) { return s.length <= 8 ? '****' : `${s.slice(0, 4)}…${s.slice(-2)}`; }
+
+// ---------- git ----------
+const AI_NAMES = 'claude|anthropic|gemini|google ai|codex|chatgpt|openai|gpt-?\\d*|copilot|cursor|antigravity|jules|aider|devin';
+/** An AI attribution trailer in a commit message or PR body (DEC-G-001): guard G1 and `team.mjs ship` refuse it. */
+export const AI_TRAILER = new RegExp(`(co-authored-by\\s*:|generated (with|by) \\[?(${AI_NAMES})\\b|🤖\\s*generated with|noreply@(anthropic|openai)\\.com)`, 'i');
+/** Folders tools rebuild (deps, build output, caches): safe to delete, never committed when untracked. */
+export const REGENERABLE = new Set(['node_modules', 'dist', 'build', '.next', '.nuxt', '.turbo', 'coverage', 'target', '.dart_tool',
+  'Pods', 'DerivedData', '.gradle', 'out', '.cache', '.parcel-cache', '.expo', '.svelte-kit', '.vite', '__pycache__',
+  '.pytest_cache', '.mypy_cache', 'tmp', '.tmp', '.symlinks', 'ephemeral']);
 
 // ---------- markdown ledgers (RULES.md / DECISIONS.md) ----------
 export const RULE_HEAD = /^### (R-[A-Z]+-\d+) · roles: ([a-z, ]+)$/;

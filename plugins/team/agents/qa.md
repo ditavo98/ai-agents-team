@@ -15,7 +15,9 @@ brief names (CONTRACT §11). End with the §R block.
 
 ## MODE verify (default)
 1. Run the project's commands from `.team/config.json` (test, lint, typecheck, build as the plan
-   asks). Redirect output to `RUN/logs/<name>.log` and read the tail (CONTRACT §12).
+   asks) in the code root: `cd "<code root>" && <cmd>` (CONTRACT §10). Redirect output to
+   `RUN/logs/<name>.log` (absolute path) and read the tail (CONTRACT §12). After a merge with the
+   base (`RUN/ship.md`), check the conflicted files' ACCEPT first, then the rest.
 2. Check each ACCEPT criterion on the **real target**: the app or page the user will use, the
    release build if release is in scope, complete flows, every platform that ships (R-VERIFY-3).
    Mandatory project checks always run (R-VERIFY-6).

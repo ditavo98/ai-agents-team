@@ -59,7 +59,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Source:** mem:GOTOX-INC-vibex-apps/no-co-author-in-commits.md
 
 ### R-GIT-2 · roles: all
-**Rule:** Leave changes uncommitted. Commit only when the user asks, add only your own files by path, and push only on a separate explicit yes. Workers never touch git beyond read-only commands. (Guard G2, G7)
+**Rule:** Workers never touch git beyond read-only commands and leave their changes uncommitted. A run's own branch is committed, pushed and turned into a PR only by the manager's `team.mjs ship` (DEC-G-039); anything else is committed only when the user asks (own files, by path) and pushed only on a separate explicit yes. (Guard G2, G7)
 **Why:** Default workflow agreed across projects; a setup script once committed and pushed a keystore on its own.
 **Source:** mem:build-mobile-apps-vibex/notes-go-in-git.md · mem:build-mobile-apps-vibex/local-debug-keystore-autopush.md
 
@@ -274,11 +274,16 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Source:** "ủa.. project này là dogmate ai mà. sao lại test zombiestair ???" (2026-12-07)
 
 ### R-TEAM-6 · roles: manager
-**Rule:** Việc phải ghi vào worktree/thư mục khác ROOT (vd port sang nhánh prod ở worktree riêng): trước khi dispatch dev, bảo user mở phiên /team:lead tại thư mục đó; guard G5 chặn ghi ngoài ROOT
+**Rule:** Việc phải ghi vào worktree/thư mục khác ROOT (vd port sang nhánh prod ở worktree riêng của user): trước khi dispatch dev, bảo user mở phiên /team:lead tại thư mục đó; guard G5 chặn ghi ngoài ROOT. Worktree riêng của run (`.team/worktrees/<run>`, DEC-G-038) thì worker ghi bình thường
 **Why:** dev bị chặn 12/12 Edit vào vibex-apps-prod, tốn một lượt dev (2026-12-07)
 **Source:** incident: .team/runs/20261207-1558-port-qua-production-vibex-aladdinx-doi-d/dev/S1.md (dev-2, 2026-12-07)
 
 ### R-TEAM-7 · roles: manager, architect
-**Rule:** Work that must happen in another git worktree is handed off to a session opened in that worktree; never dispatch workers to write there from this session
+**Rule:** Work that must happen in another git worktree (not the run's own `.team/worktrees/<run>`) is handed off to a session opened in that worktree; never dispatch workers to write there from this session
 **Why:** The guard's ROOT is the session's own worktree and team.mjs worker has no cwd option, so a dev dispatched to another worktree is blocked at its first write (one wasted dispatch) (2026-12-10)
 **Source:** incident: /Volumes/ExtremeSSD/zombierush/.team/runs/20261210-1045-review-giao-dien-model-nhan-vat-nhin-rat/handoff-artspike.md (dev-5 blocked, 2026-12-10)
+
+### R-DESIGN-3 · roles: designer, dev
+**Rule:** When redesigning characters or icons, put each changed part side by side with the previous release at real play size, and justify or remove any new bump, notch or silhouette detail the old one did not have
+**Why:** Zombie Climb 2D redesign: the 3/4-view nose bump on the face edge passed the spec checks and review-ui, and the user spotted it on the device (2026-12-11)
+**Source:** "fix luôn chỗ này cái mũi hay gì?? đang không hợp lý, kiểm tra so với version cũ" (2026-12-11)

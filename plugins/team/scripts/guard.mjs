@@ -16,7 +16,8 @@ import {
   ROLES, READONLY_ROLES, TEAM_BIN, PLUGIN_ROOT, stateDir, knowledgeDir, findProjectRoot, teamDir, hasTeam,
   loadConfig, currentRunId, loadStatus, readJSON, writeJSON, relToRoot, isUnder, isTmp, matchAny,
   isSecretPath, exists, nowIso, briefProblem, activeRunDir, workerMetas, extractReply, recordWorkerStart, recordWorkerReply,
-  recordWorkerResume, knowledgeHome, knowledgeFix,
+  recordWorkerResume, knowledgeHome, knowledgeFix, worktreesDir, runWorktree, AI_TRAILER, REGENERABLE,
+  sessionFile, bindSession,
 } from './lib/common.mjs';
 import { parseCommand, writeTargets, base } from './lib/shell.mjs';
 import { pubspecDeps, packageJsonDeps } from './lib/stacks.mjs';
@@ -49,10 +50,11 @@ function logError(e) {
 }
 
 // ---------------------------------------------------------------- sessions
-const sessionFile = (sid) => path.join(stateDir(), 'sessions', `${String(sid).replace(/[^\w.-]/g, '_')}.json`);
+// a session file holds the manager mark and the run the session manages (common.mjs: bindSession, resolveRun)
 export function markManager(sid, root, via) {
   if (!sid) return;
-  writeJSON(sessionFile(sid), { root, via, marked_at: nowIso() });
+  const old = readJSON(sessionFile(sid)) || {};
+  writeJSON(sessionFile(sid), { ...(old.root === root ? old : {}), root, via, marked_at: nowIso() }); // keeps its run
 }
 function unmarkManager(sid) { try { fs.unlinkSync(sessionFile(sid)); } catch { /* ignore */ } }
 function managerSession(sid) {
@@ -74,18 +76,46 @@ function context(input) {
   const role = roleOf(input.agent_type) || roleOf(envRole());
   const mgr = !input.agent_type && !role ? managerSession(input.session_id) : null;
   const root = mgr?.root && exists(mgr.root) ? findProjectRoot(cwd.startsWith(mgr.root) ? cwd : mgr.root) : findProjectRoot(cwd);
+  const team = !!role || !!mgr;
+  // which run: TEAM_RUN (CLI workers), else the session's binding (the manager and its subagents share the session id)
+  const hint = { sid: input.session_id, cwd, env: process.env };
   return {
-    input, cwd, root, role, isManager: !!mgr, team: !!role || !!mgr,
+    input, cwd, root, role, isManager: !!mgr, team, hint,
     cfg: loadConfig(root), who: role || (mgr ? 'manager' : 'session'),
+    runId: team ? currentRunId(root, hint) : null,
+    wt: team ? runWorktree(root, hint) : null, // the run's git worktree: its code lives there, not in the main checkout
   };
 }
 
+/**
+ * Where a path sits, and its path relative to the checkout it belongs to:
+ *   run      = the active run's worktree (.team/worktrees/<run>/…): this run's code
+ *   otherrun = another run's worktree
+ *   team     = .team/ itself (runs, state, ledgers)
+ *   main     = the main checkout's project files (the user's own tree)
+ *   out      = outside the project
+ */
+function zoneOf(ctx, abs) {
+  const wts = worktreesDir(ctx.root);
+  if (isUnder(abs, wts)) {
+    const [id, ...rest] = (relToRoot(wts, abs) || '').split('/');
+    if (!id) return { zone: 'team', rel: '.team/worktrees' };
+    const dir = path.join(wts, id);
+    return { zone: ctx.wt && path.resolve(ctx.wt) === dir ? 'run' : 'otherrun', rel: rest.join('/'), dir };
+  }
+  const rel = relToRoot(ctx.root, abs);
+  if (rel === null) return { zone: 'out', rel: null };
+  return { zone: rel === '.team' || rel.startsWith('.team/') ? 'team' : 'main', rel };
+}
+const inWorktree = (ctx, rel) => (rel ? path.join(ctx.wt, rel) : ctx.wt);
+
 // ---------------------------------------------------------------- approvals (one-time tokens)
 const approvalsFile = (root) => path.join(teamDir(root), 'state', 'approvals.json');
-function findToken(root, kind, text) {
+function findToken(root, kind, text, run) {
   if (!hasTeam(root)) return null;
   const list = readJSON(approvalsFile(root), []);
   return list.find((t) => !t.used_at && t.kind === kind && Date.now() - Date.parse(t.created) < TOKEN_TTL_MS
+    && (!t.run || !run || t.run === run) // runs in parallel sessions never use each other's approvals
     && (!t.match || text.includes(t.match))) || null;
 }
 function consumeToken(root, tok, text, who) {
@@ -95,15 +125,13 @@ function consumeToken(root, tok, text, who) {
   writeJSON(approvalsFile(root), list);
 }
 function needToken(ctx, kind, code, text, why) {
-  const tok = findToken(ctx.root, kind, text);
+  const tok = findToken(ctx.root, kind, text, ctx.runId);
   if (tok) { consumeToken(ctx.root, tok, text, ctx.who); return; }
   deny(code, `${why} Needs the user's explicit yes for THIS action. Worker: return STATUS: blocked + QUESTION. `
     + `Manager: ask the user, then \`node "${TEAM_BIN}" approve ${kind} --match "<distinct part of the command>" --quote "<user's words>"\` and retry.`);
 }
 
 // ---------------------------------------------------------------- G1: AI trailers (all sessions)
-const AI_NAMES = 'claude|anthropic|gemini|google ai|codex|chatgpt|openai|gpt-?\\d*|copilot|cursor|antigravity|jules|aider|devin';
-const AI_TRAILER = new RegExp(`(co-authored-by\\s*:|generated (with|by) \\[?(${AI_NAMES})\\b|🤖\\s*generated with|noreply@(anthropic|openai)\\.com)`, 'i');
 function checkCommitTrailer(raw, segs, cwd) {
   // also a commit behind keywords, subshells and wrappers (`if …; then git commit …; fi`)
   for (const s of segs.flatMap((x) => [x, ...segsBehind(x, cwd).filter((d) => d !== x)])) {
@@ -192,9 +220,6 @@ const READERS = new Set(['cat', 'less', 'more', 'head', 'tail', 'grep', 'egrep',
   'bat', 'strings', 'xxd', 'od', 'hexdump', 'base64', 'cut', 'sort', 'uniq', 'nl', 'tac', 'jq', 'yq', 'source', '.', 'diff', 'gsed',
   'cmp', 'cp', 'scp', 'rsync', 'openssl', 'keytool', 'plutil', 'security', 'python', 'python3', 'node', 'ruby', 'perl', 'vim',
   'vi', 'nano', 'code', 'open', 'pbcopy', 'curl', 'git', 'dotenv', 'envsubst', 'zip', 'tar', 'gpg']);
-const REGENERABLE = new Set(['node_modules', 'dist', 'build', '.next', '.nuxt', '.turbo', 'coverage', 'target', '.dart_tool',
-  'Pods', 'DerivedData', '.gradle', 'out', '.cache', '.parcel-cache', '.expo', '.svelte-kit', '.vite', '__pycache__',
-  '.pytest_cache', '.mypy_cache', 'tmp', '.tmp', '.symlinks', 'ephemeral']);
 
 function isDepsAdd(p, w) {
   const sub = w[1] || '';
@@ -253,31 +278,44 @@ const OUTWARD = [
 ];
 
 // ---------------------------------------------------------------- manager zones
+const DOC_FILE = /\.(md|mdx|txt|png|jpe?g|gif|webp|pdf|csv|log)$/i;
+const CODE_DIR = /(^|\/)(src|lib|app)\//;
 function managerReadable(ctx, abs) {
+  const { zone, rel } = zoneOf(ctx, abs);
+  // a run's worktree is project code like the main checkout, though it sits under .team/
+  if (zone === 'run' || zone === 'otherrun') return rel !== '' && DOC_FILE.test(abs) && !CODE_DIR.test(rel);
   const k = knowledgeDir();
-  if (isUnder(abs, teamDir(ctx.root)) || isUnder(abs, PLUGIN_ROOT) || (k && isUnder(abs, path.dirname(k)))) return true;
-  const rel = relToRoot(ctx.root, abs);
-  if (rel === null) { // outside the project: scratch, plans, docs elsewhere
+  if (zone === 'team' || isUnder(abs, PLUGIN_ROOT) || (k && isUnder(abs, path.dirname(k)))) return true;
+  if (zone === 'out') { // outside the project: scratch, plans, docs elsewhere
     if (isTmp(abs) || isUnder(abs, path.join(process.env.TEAM_TEST_HOME || process.env.HOME || '', '.claude', 'plans'))) return true;
   }
   if (rel === '') return false; // the project root itself (e.g. Grep over the whole repo)
-  return /\.(md|mdx|txt|png|jpe?g|gif|webp|pdf|csv|log)$/i.test(abs) && !/(^|\/)(src|lib|app)\//.test(rel ?? abs);
+  return DOC_FILE.test(abs) && !CODE_DIR.test(rel ?? abs);
 }
 const MANAGER_PROGRAMS = new Set(['git', 'ls', 'pwd', 'date', 'wc', 'echo', 'printf', 'cd', 'test', '[', 'true', 'false',
   'which', 'open', 'basename', 'dirname', 'realpath', 'stat', 'tree', 'mkdir', 'cat', 'head', 'tail', 'sed', 'grep', 'rg', 'jq', 'sleep']);
 const MANAGER_PATH_PROGRAMS = new Set(['cat', 'head', 'tail', 'sed', 'grep', 'rg', 'jq', 'tree', 'ls', 'wc', 'stat', 'open']);
+// team.mjs commands that commit, push, open PRs, approve or manage worktrees: never a worker's
+const MANAGER_TEAM_CMDS = new Set(['ship', 'worktree', 'approve']);
 
 // ---------------------------------------------------------------- write lanes (G4 + G5)
 function checkWritePath(ctx, abs, how) {
   if (abs === '/dev/null' || abs.startsWith('/dev/')) return;
-  const rel = relToRoot(ctx.root, abs);
+  const { zone, rel } = zoneOf(ctx, abs);
   const name = path.basename(abs);
   if (isSecretPath(rel ?? abs, ctx.cfg.secret_globs)) {
     deny('G3', `${how} touches a secret file (${name}). Never write keys/passwords into files. Ask the user to put the value in place themselves.`);
   }
-  if (rel === null) {
+  if (zone === 'out') {
     if (isTmp(abs)) return;
     deny('G5', `${ctx.who} may not write outside the project (${abs}). If this is really needed, return STATUS: blocked + QUESTION.`);
+  }
+  if (zone === 'otherrun') {
+    deny('G5', `${abs} is in another run's worktree. This run writes only in ${ctx.wt || ctx.root}.`);
+  }
+  if (zone === 'main' && ctx.wt && !ctx.isManager) {
+    deny('G5', `This run works in its own git worktree: write ${inWorktree(ctx, rel)} instead of ${abs}. `
+      + 'The main checkout belongs to the user and other tasks (DEC-G-038).');
   }
   for (const p of ctx.cfg.protected_paths || []) {
     const g = typeof p === 'string' ? { glob: p } : p;
@@ -286,10 +324,10 @@ function checkWritePath(ctx, abs, how) {
         + `${g.fix_via ? ` Fix it via: ${g.fix_via}.` : ' Return STATUS: blocked + QUESTION to the manager.'}`);
     }
   }
-  const inRuns = rel.startsWith('.team/runs/');
+  const inRuns = zone === 'team' && rel.startsWith('.team/runs/');
   const ledger = /^\.team\/(DECISIONS\.md|RULES\.md|config\.json|state\/)/.test(rel);
   if (ctx.isManager) {
-    if (rel.startsWith('.team/')) return;
+    if (zone === 'team') return;
     deny('G5', `The manager never edits project files (${rel}). Dispatch dev (code) / qa (tests) / designer (spec) with a brief instead.`);
   }
   switch (ctx.role) {
@@ -603,9 +641,19 @@ function checkBash(ctx, raw) {
     for (const t of writeTargets(s, (f) => isDir(cwd, home(f)))) checkWritePath(ctx, path.resolve(cwd, home(t)), `\`${p}\``);
     // generators, builds, installs, tests and project scripts (DEC-G-037)
     if (genCheck) checkNoGenerate(ctx, s, cwd);
+    // a run with a worktree builds and tests THAT tree: in the main checkout a test would check the user's code, not the run's
+    const treeFree = (w.length > 1 && w.slice(1).every((a) => VERSION_HELP.has(a)))
+      || (p === 'flutter' && ['devices', 'emulators', 'doctor'].includes(w[1])); // they read no project files
+    if (ctx.role && ctx.wt && RUNNERS.has(p) && !treeFree && zoneOf(ctx, cwd).zone === 'main') {
+      deny('G5', `This run's code is in its git worktree: run \`${text.slice(0, 60)}\` there: cd "${inWorktree(ctx, zoneOf(ctx, cwd).rel)}" && …`);
+    }
+    const isTeamCli = (p === 'node' && /team\.mjs$/.test(w[1] || '')) || /team\.mjs$/.test(w[0] || '');
+    const teamSub = isTeamCli ? w[p === 'node' ? 2 : 1] : null;
+    if (ctx.role && MANAGER_TEAM_CMDS.has(teamSub)) {
+      deny('G5', `\`team.mjs ${teamSub}\` is the manager's (commits, pushes, PRs, approvals, worktrees). If your job needs it, return STATUS: blocked + QUESTION.`);
+    }
     // manager allowlist
     if (ctx.isManager) {
-      const isTeamCli = (p === 'node' && /team\.mjs$/.test(w[1] || '')) || /team\.mjs$/.test(w[0] || '');
       if (isTeamCli) return;
       if (!MANAGER_PROGRAMS.has(p)) {
         deny('G5', `The manager does not run \`${p}\`. Builds/tests → dispatch qa; code changes → dev; investigation → architect. The manager runs only team.mjs, read-only git, and reads under .team/.`);
@@ -628,11 +676,17 @@ function checkRead(ctx, tool, ti) {
   const target = ti.file_path || ti.notebook_path || ti.path || (tool === 'Grep' ? ctx.cwd : null);
   if (!target) return;
   const abs = path.resolve(ctx.cwd, target);
-  if (tool !== 'Glob' && isSecretPath(relToRoot(ctx.root, abs) ?? abs, ctx.cfg.secret_globs)) {
+  const { zone, rel } = zoneOf(ctx, abs);
+  if (tool !== 'Glob' && isSecretPath(rel ?? abs, ctx.cfg.secret_globs)) {
     deny('G3', `Reading ${path.basename(abs)} is not allowed (secrets). Ask the user for the specific non-secret fact you need.`);
   }
   if (ctx.isManager && tool !== 'Glob' && !managerReadable(ctx, abs)) {
-    deny('G5', `The manager does not read project code (${relToRoot(ctx.root, abs) ?? abs}). Dispatch architect (or reviewer) with the question and read its report.`);
+    deny('G5', `The manager does not read project code (${rel ?? abs}). Dispatch architect (or reviewer) with the question and read its report.`);
+  }
+  if (ctx.role && zone === 'otherrun') deny('G5', `${abs} is in another run's worktree. This run's code is in ${ctx.wt || ctx.root}.`);
+  // the main checkout may hold the user's uncommitted work or another branch: a worker reading it reasons about the wrong code
+  if (ctx.role && ctx.wt && zone === 'main') {
+    deny('G5', `This run's code is in its git worktree: use ${inWorktree(ctx, rel)} instead of ${abs} (the main checkout belongs to the user).`);
   }
 }
 
@@ -643,7 +697,7 @@ function checkDispatch(ctx, ti) {
   if (!role) {
     deny('G10', `The manager dispatches only team workers (team:${ROLES.join(', team:')}). \`${ti.subagent_type || 'general-purpose'}\` is outside the team. Use team:architect for investigation.`);
   }
-  const id = currentRunId(ctx.root);
+  const id = ctx.runId;
   const problem = briefProblem(ti.prompt, role, ctx.cfg, id ? loadStatus(ctx.root, id) : null);
   if (problem) deny('G10', problem);
 }
@@ -655,13 +709,16 @@ function pre(input) {
   const ctx = context(input);
   if (tool === 'Bash') {
     const raw = String(ti.command || '');
-    // the manager session is marked when the main thread runs `team.mjs start|resume` (or the user types /team:lead)
+    // the manager session is marked when the main thread runs `team.mjs start|resume` (or the user types /team:lead);
+    // `resume <id>` also ties it to that run (`start` is tied in post, from its output)
     if (!input.agent_type && !envRole()) {
       for (const s of parseCommand(raw)) {
         const w = s.words; const i = w.findIndex((x) => /team\.mjs$/.test(x));
-        if (i === -1) continue;
-        if (['start', 'resume'].includes(w[i + 1])) { markManager(input.session_id, findProjectRoot(ctx.cwd), 'team.mjs ' + w[i + 1]); }
-        if (w[i + 1] === 'end') unmarkManager(input.session_id);
+        if (i === -1 || !['start', 'resume'].includes(w[i + 1])) continue;
+        const root = findProjectRoot(ctx.cwd);
+        markManager(input.session_id, root, 'team.mjs ' + w[i + 1]);
+        const named = w[i + 1] === 'resume' && w[i + 2] && !w[i + 2].startsWith('-') ? w[i + 2] : null;
+        if (named && loadStatus(root, named)) bindSession(input.session_id, root, named);
       }
     }
     const ctx2 = context(input);
@@ -712,7 +769,8 @@ function hashLocks(root) {
 }
 function snapshotLocks(ctx, raw) {
   if (!parseCommand(raw).some((s) => PM.has(base(s.words[0])))) return;
-  writeJSON(lockSnap(ctx.input.session_id + (ctx.input.agent_id || process.env.TEAM_WORKER || '')), { root: ctx.root, at: nowIso(), locks: hashLocks(ctx.root) });
+  const dir = ctx.wt || ctx.root; // a run with a worktree installs there
+  writeJSON(lockSnap(ctx.input.session_id + (ctx.input.agent_id || process.env.TEAM_WORKER || '')), { root: ctx.root, dir, at: nowIso(), locks: hashLocks(dir) });
 }
 // ---------------------------------------------------------------- worker bookkeeping (Claude subagents)
 // The manager no longer spends a turn per dispatch on `team.mjs agent/phase`: the hooks write RUN/workers/<key>.json.
@@ -730,7 +788,7 @@ function recordDispatch(input) {
   if (!role || input.agent_type) return;
   const ctx = context(input);
   if (!ctx.isManager) return;
-  const dir = activeRunDir(ctx.root);
+  const dir = activeRunDir(ctx.root, ctx.hint);
   if (!dir) return;
   const tr = input.tool_response;
   const agentId = (tr && typeof tr === 'object' && tr.agentId)
@@ -758,7 +816,7 @@ function firstUserText(transcript) {
 function recordStop(input, role, text) {
   const mgr = managerSession(input.session_id);
   if (!mgr?.root) return;
-  const dir = activeRunDir(mgr.root);
+  const dir = activeRunDir(mgr.root, { sid: input.session_id, env: process.env });
   if (!dir) return;
   const metas = workerMetas(dir);
   let meta = input.agent_id
@@ -780,21 +838,35 @@ function recordResume(input) {
   if (!to) return;
   const ctx = context(input);
   if (!ctx.isManager) return;
-  const dir = activeRunDir(ctx.root);
+  const dir = activeRunDir(ctx.root, ctx.hint);
   if (!dir) return;
   const meta = workerMetas(dir).find((m) => m.native && (m.agentId === to || m.key === to));
   if (meta && meta.status !== 'running') recordWorkerResume(meta);
 }
 
+/** After the manager's `team.mjs start|resume`: tie the session to the run it printed. After `end`: unmark it. */
+function bindFromOutput(input) {
+  if (input.agent_type || envRole()) return;
+  for (const s of parseCommand(String(input.tool_input?.command || ''))) {
+    const w = s.words; const i = w.findIndex((x) => /team\.mjs$/.test(x));
+    if (i === -1) continue;
+    if (w[i + 1] === 'end') { unmarkManager(input.session_id); continue; }
+    if (!['start', 'resume'].includes(w[i + 1])) continue;
+    const id = /\[team\] active run ([\w.-]+)/.exec(JSON.stringify(input.tool_response ?? ''))?.[1];
+    const root = findProjectRoot(input.cwd || process.cwd());
+    if (id && loadStatus(root, id)) bindSession(input.session_id, root, id);
+  }
+}
 function post(input) {
   if (input.tool_name === 'Agent' || input.tool_name === 'Task') return recordDispatch(input);
   if (input.tool_name === 'SendMessage') return recordResume(input);
   if (input.tool_name !== 'Bash') return;
+  bindFromOutput(input);
   const f = lockSnap(input.session_id + (input.agent_id || process.env.TEAM_WORKER || ''));
   const snap = readJSON(f);
   if (!snap) return;
   try { fs.unlinkSync(f); } catch { /* ignore */ }
-  const now = hashLocks(snap.root);
+  const now = hashLocks(snap.dir || snap.root);
   const changed = [...new Set([...Object.keys(now), ...Object.keys(snap.locks)])].filter((k) => now[k] !== snap.locks[k]);
   if (!changed.length) return;
   const recent = readJSON(approvalsFile(snap.root), []).some((t) => t.kind === 'deps' && t.used_at && Date.now() - Date.parse(t.used_at) < 15 * 60 * 1000);

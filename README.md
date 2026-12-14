@@ -103,7 +103,7 @@ node "$REPO/plugins/team/scripts/team.mjs" knowledge   # đang đọc từ đâu
 ```
 /team:lead thêm nút đăng xuất vào header        # task mới (Codex: /prompts:team-lead …)
 /team:lead status                               # trạng thái run đang chạy
-/team:lead resume                               # tiếp tục run dở
+/team:lead resume                               # tiếp tục run dở của phiên này (resume <run> để nhận run khác)
 /team:lead end                                  # đóng run
 ```
 Luồng chạy:
@@ -116,10 +116,41 @@ Luồng chạy:
    - **L** (nhiều module, màn hình mới, migration, release): cả đội.
    - Đụng auth, input, secret, thanh toán, endpoint hoặc thêm thư viện thì thêm security, bất kể cỡ nào. Bạn luôn có thể yêu cầu chạy cả đội.
 4. **Bạn duyệt 1 lần** ("chạy đi"), sau đó đội chạy đến cuối theo cỡ đã chọn.
-5. **Dừng giữa chừng** chỉ khi gặp việc bắt buộc hỏi: push, deploy, xoá dữ liệu, cài lib, secret, đổi schema, 2 hướng ngang nhau.
-6. **Báo cáo tiếng Việt:** file đã đổi (chưa commit), test pass/fail/chưa chạy, "Manager tự quyết", "Bạn đã chốt", commit message gợi ý.
+5. **Dừng giữa chừng** chỉ khi gặp việc bắt buộc hỏi: deploy, xoá dữ liệu, cài lib, secret, đổi schema, 2 hướng ngang nhau.
+6. **Ship:** commit nhánh của task, merge `<base>` mới nhất vào, push nhánh đó, mở PR vào `<base>` (xem "Mỗi task một worktree, xong thì mở PR").
+7. **Báo cáo tiếng Việt:** link PR, test pass/fail/chưa chạy, conflict đã giải (nếu có), "Manager tự quyết", "Bạn đã chốt".
 
-**Không commit/push trừ khi bạn bảo.** Nói "dừng" thì manager dừng ngay (Claude: TaskStop; CLI worker: `team.mjs kill --all`).
+Đội **không merge PR** và không push gì khác nhánh của task nếu bạn chưa đồng ý. Nói "dừng" thì manager dừng ngay
+(Claude: TaskStop; CLI worker: `team.mjs kill --all`).
+
+### Mỗi task một worktree, xong thì mở PR
+- `start` tạo cho mỗi run một git worktree riêng ở `.team/worktrees/<run>` trên nhánh `team/<run>`, cắt từ **nhánh mà
+  thư mục chính đang đứng** (vd `main`, hay `apps/dogmate` với repo mỗi app một nhánh). Đổi bằng `start --base <nhánh>`
+  hoặc `config --set git.base='"main"'`. Worker chỉ đọc, sửa, build và test trong worktree đó; guard chặn họ đụng file
+  project ở thư mục chính (của bạn) và worktree của run khác. Các task không trộn thay đổi vào nhau, cũng không trộn vào
+  việc bạn đang làm dở.
+- Thay đổi chưa commit ở thư mục chính **không** có trong worktree; `start` báo ra để manager hỏi bạn.
+- File bị git-ignore mà build cần (`.env`, `android/key.properties`…): liệt kê trong `git.copy`, `start` chép sang
+  worktree (chép, không đọc nội dung).
+- Xong việc, manager chạy `team.mjs ship --message "…"`:
+  1. commit mọi thay đổi trong worktree, trừ file secret và output build chưa track;
+  2. fetch rồi merge `<remote>/<base>` mới nhất vào nhánh task (merge, không rebase, nên không bao giờ cần force push);
+  3. **conflict → base thắng**: merge dừng giữa chừng *trong worktree của task*, dev (MODE `merge`) giữ code của base rồi
+     áp lại phần của task lên trên, qa kiểm lại tiêu chí của task trên cây đã merge, rồi `ship` lần nữa. `ship` từ chối
+     push khi chưa có lượt qa ok sau conflict. Thư mục chính và nhánh base không bị đụng tới;
+  4. base merge sạch nhưng sửa trùng file với task → cũng phải qua một lượt qa trước khi push;
+  5. push nhánh `team/<run>` và mở PR vào `<base>` bằng `gh` (PR đang mở thì chỉ push thêm). Không có `gh`/remote thì
+     báo tên nhánh để bạn tự mở.
+- **Chạy song song bao nhiêu task cũng được**: mỗi task là một `/team:lead <task>` ở một phiên riêng (một tab chat mới,
+  một terminal mới). Mỗi phiên quản một run, mỗi run một worktree và một nhánh riêng, tách từ nhánh bạn đang đứng, xong
+  thì mở PR riêng về lại nhánh đó. Phiên và các subagent của nó nhận ra run của mình qua session id, worker CLI qua
+  `TEAM_RUN`. Guard không cho worker của run này đụng worktree của run khác, và lời duyệt (`approve`) của run nào chỉ
+  dùng cho run đó. Các PR song song đụng nhau thì cùng luật trên: PR nào vào base trước, PR sau ship lại và base thắng.
+- PR bị conflict sau này (base chạy tiếp): `/team:lead resume <run>` rồi ship lại, cùng vòng trên.
+- Worktree được giữ khi PR còn mở; `team.mjs worktree list` để xem, `team.mjs worktree prune` xoá các worktree sạch có
+  PR đã merge.
+- `git.auto_pr: false`: mỗi lần push cần bạn duyệt (`approve push`). `git.worktree: false` hoặc `start --no-worktree`:
+  làm thẳng ở thư mục chính, không commit, như trước đây.
 
 ### Đội trộn nhiều model
 Giao một vai cho agent khác trong `.team/config.json`, ví dụ manager chạy trên Claude còn review do GPT và Gemini làm
@@ -202,12 +233,12 @@ Gemini CLI; Codex không có hook nên các mục dưới chỉ là luật (cộ
 | Mã | Chặn |
 |---|---|
 | G1 | commit có `Co-Authored-By` / "Generated with Claude/Gemini/Codex…" (mọi session) |
-| G2 | worker ghi git; mọi vai: `push --force`, `--no-verify`, `reset --hard`, `clean -f`, `add -A/.`, `commit -a`, `stash`, `checkout .` |
+| G2 | worker ghi git (kể cả `team.mjs ship/worktree/approve`); mọi vai: `push --force`, `--no-verify`, `reset --hard`, `clean -f`, `add -A/.`, `commit -a`, `stash`, `checkout .` |
 | G3 | đọc `.env*` (trừ `.env.example`), keystore, `.p12/.pem/.p8`, `key.properties`/`keystore.properties` (mật khẩu ký Android), credentials, `secret_globs` của dự án |
 | G4 | sửa tay `protected_paths` của dự án; thông báo chặn chỉ ra cách sửa đúng (`fix_via`) |
-| G5 | ghi ngoài làn của vai; reviewer, security, designer chạy lệnh sinh hoặc ghi file project (codegen, gen-l10n, build, cài đặt, test, script của project; DEC-G-037); manager đọc/sửa code hoặc chạy build |
+| G5 | ghi ngoài làn của vai; worker đọc/ghi/build ở thư mục chính hoặc worktree của run khác khi run có worktree; reviewer, security, designer chạy lệnh sinh hoặc ghi file project (codegen, gen-l10n, build, cài đặt, test, script của project; DEC-G-037); manager đọc/sửa code (cả trong worktree) hoặc chạy build |
 | G6 | `sudo`, `curl … \| sh`, cài global (cả `flutter upgrade/channel <x>/config --…`, `dart pub global activate`, `fvm install/use`, `sdkmanager`), `ln -s node_modules`, `adb monkey`, `rm -rf` thư mục không phải build/tmp |
-| G7 | push, deploy, publish, `gh pr/workflow/secret`, `adb uninstall`, `flutter install` (gỡ app cũ trước), `shorebird release/patch`, `firebase appdistribution:…`, `flutterfire configure`…: cần token duyệt 1 lần |
+| G7 | push (trừ nhánh của run qua `ship`, DEC-G-039), deploy, publish, `gh pr/workflow/secret`, `adb uninstall`, `flutter install` (gỡ app cũ trước), `shorebird release/patch`, `firebase appdistribution:…`, `flutterfire configure`…: cần token duyệt 1 lần |
 | G8 | thêm dependency (`npm i <pkg>`, `pip install`, `flutter pub add`, `fvm flutter pub add`…), **kể cả bằng cách sửa `pubspec.yaml` / `package.json`**: cần token (token của `flutter pub add dio` dùng được cho lần sửa thêm `dio`) |
 | G9 | cảnh báo khi lockfile đổi mà không có duyệt (lockfile ở gốc và sâu tới 3 cấp: `ios/Podfile.lock`, `app/pubspec.lock`) |
 | G10 | manager giao việc thiếu `TASK/RUN/TEAM/INPUTS/LIMITS/ACCEPT`, brief > 40 dòng, giao cho agent ngoài đội, giao dev khi plan chưa duyệt (cả `team.mjs worker` cũng kiểm) |
@@ -242,15 +273,22 @@ Token duyệt chỉ do manager ghi **sau khi bạn đồng ý**, kèm nguyên v�
   "lanes": { "qa": ["**/*.test.*", "tests/**"], "designer": [] },
   "outward_commands": ["^make deploy"],
   "secret_globs": [],
-  "workers": { "reviewer": "codex" }   // tuỳ chọn: vai → agent CLI chạy vai đó
+  "workers": { "reviewer": "codex" },  // tuỳ chọn: vai → agent CLI chạy vai đó
+  "git": {
+    "worktree": true,                  // mỗi run một worktree + nhánh team/<run>; false = làm ở thư mục chính như cũ
+    "base": "",                        // nhánh gốc + đích của PR; "" = nhánh thư mục chính đang đứng lúc start
+    "remote": "origin",
+    "auto_pr": true,                   // ship tự push nhánh của run và mở PR; false = cần approve push mỗi lần
+    "copy": [".env"]                   // file bị git-ignore mà build cần, chép vào mỗi worktree mới
+  }
 }
 ```
-`.team/runs/` và `.team/state/` được thêm vào `.git/info/exclude` (chỉ local, không sửa `.gitignore`).
+`.team/runs/`, `.team/state/` và `.team/worktrees/` được thêm vào `.git/info/exclude` (chỉ local, không sửa `.gitignore`).
 State theo máy (session manager, token, đường dẫn knowledge) nằm ở `~/.ai-agents-team/`.
 
 ## Phát triển
 ```bash
-npm test                 # 67 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install)
+npm test                 # 78 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install), worktree + ship (conflict, qa kiểm lại, PR qua gh giả lập, nhiều run song song)
 npm run lint             # team.mjs lint (ledgers, agents, hooks)
 claude plugin validate plugins/team
 ```
@@ -276,3 +314,9 @@ Cấu trúc thư mục:
   `team.mjs start|resume`, và được mở khóa bằng `team.mjs end`. Muốn làm việc bình thường trong cùng session thì
   `/team:lead end`.
 - Worker chạy bằng CLI không tiếp tục được hội thoại cũ: trả lời câu hỏi của nó = chạy lại cùng brief kèm dòng `ANSWERS:`.
+- Một phiên quản một run tại một thời điểm; song song thì mở thêm phiên. Lệnh `team.mjs` biết phiên nhờ biến
+  `CLAUDE_CODE_SESSION_ID` của Claude Code. Trên Gemini CLI và Codex (chưa kiểm biến tương ứng), khi có nhiều run cùng
+  chạy thì manager thêm `--run-id <id>` vào lệnh `team.mjs`; guard của Gemini vẫn nhận ra run qua output của `start`.
+- `.team/` phải nằm ở gốc repo git thì mới có worktree.
+- Worktree nằm trong `.team/worktrees/` của repo. Công cụ quét cả cây thư mục chính mà không theo `.gitignore` (vd
+  `eslint .` của ESLint 9, jest) có thể thấy code trong đó: thêm `.team/` vào ignore của công cụ nếu gặp.

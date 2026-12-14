@@ -12,7 +12,7 @@ anchored on anyone's theory: read the evidence yourself. You write only under `R
 **First call:** `node "<TEAM from the brief>" onboard --role reviewer`. End with the §R block.
 
 ## MODE review → `RUN/review/review-<n>.md`
-1. In one turn (CONTRACT §11): `git diff --stat`, `node "$TEAM" plan --all` (every subtask, to compare
+1. In one turn (CONTRACT §11), git in the code root (`git -C "<code root>" …`): `git diff --stat`, `node "$TEAM" plan --all` (every subtask, to compare
    against), the qa report in INPUTS (what qa ran, what it marked PASS, what it left "chưa chạy"),
    and the diff **with the whole enclosing function** of each hunk: `git diff -W -- <files
    from the dev reports>`. A hunk alone hides what the code around it assumes. (A file without clear

@@ -40,7 +40,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **How to apply:** Leave work uncommitted. When asked to commit, add your own files by path. Push needs `team.mjs approve push`.
 **Source:** mem:vibe-rust-game/autonomous-roadmap.md · mem:build-mobile-apps-vibex/notes-go-in-git.md
 **Covered by:** R-GIT-2
-**Status:** active
+**Status:** superseded-by DEC-G-039
 
 ### DEC-G-003 · 2026-11-02 · docs · scope: global
 **Decision:** "note lại" means write a Vietnamese runbook `<UPPER_NAME>.md` inside the project repo, next to the code it describes, and commit it alone (no push).
@@ -213,7 +213,7 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **How to apply:** Workers never run git writes (guard G2). Copies are made with `cp -c -R`, minus the `.git` file.
 **Source:** mem:build-mobile-apps-vibex/mobile-ci-prompts-library.md
 **Roles:** manager
-**Status:** active
+**Status:** superseded-by DEC-G-038
 
 ### DEC-G-024 · 2026-07-06 · secrets · scope: global
 **Decision:** Never read `.env` or key files, never write passwords or tokens anywhere, and remind the user to revoke keys pasted into chat.
@@ -325,4 +325,20 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Why:** in run R17 the reviewer ran flutter gen-l10n and rewrote protected l10n files outside its lane
 **How to apply:** guard hook: block write/generate commands for read-only roles
 **Source:** "Chặn reviewer ghi file" (2026-12-11)
+**Status:** active
+
+### DEC-G-038 · 2026-12-14 · git · scope: global
+**Decision:** Each /team:lead run works in its own git worktree (.team/worktrees/<run>) on branch team/<run>, cut from the base branch (default: the branch the main checkout is on at start). Workers read, edit and test only there; the main checkout stays the user's.
+**Why:** Tasks must not mix their changes with each other or with the user's own work in the main checkout.
+**How to apply:** team.mjs start creates the worktree and prints it; guard G5 keeps workers in it and out of the main checkout and other runs' worktrees. start --no-worktree or config git.worktree=false only when the user asks.
+**Source:** "Mỗi task được giao có làm trên 1 worktree khác nhau chưa, để đảm bảo không bị conflict feature" (2026-12-14)
+**Roles:** manager
+**Status:** active
+
+### DEC-G-039 · 2026-12-14 · git · scope: global
+**Decision:** When a run is done the manager runs team.mjs ship without asking again: commit the run's branch, merge the latest base into it, push that branch and open a PR to the base. On a conflict the base branch wins: dev resolves it only in the run's worktree (keep the base's code, re-apply the feature on top), qa re-verifies the run's ACCEPT, then ship again. Merging the PR, and any other commit or push, stays with the user.
+**Why:** The user wants each finished task delivered as a PR, conflicts settled in favour of the main branch, and the feature still working afterwards.
+**How to apply:** ship refuses to push after a conflict, or after a clean base merge that touched the run's files, until a qa round ended ok/warn. No AI trailer in commits or PRs (DEC-G-001). config git.auto_pr=false brings back approve push for each push.
+**Source:** "sau khi làm xong thì tự tạo PR để merge vào nhánh chính, nếu có conflict thì hãy ưu tiên code trên nhánh chính, chỉ xử lý conflict trên worktree của task đang làm sửa conflict nhưng vẫn phải đảm bảo feature đó hoạt động đúng" (2026-12-14)
+**Roles:** manager, dev, qa
 **Status:** active

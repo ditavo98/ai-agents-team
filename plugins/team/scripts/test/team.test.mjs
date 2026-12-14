@@ -19,7 +19,8 @@ before(() => {
   ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'team-proj-')));
   K = path.join(HOME, 'knowledge');
   fs.cpSync(REAL_KNOWLEDGE, K, { recursive: true });
-  ENV = { ...process.env, TEAM_TEST_HOME: HOME, TEAM_KNOWLEDGE: K, TEAM_PROJECT: ROOT };
+  ENV = { ...process.env, TEAM_TEST_HOME: HOME, TEAM_KNOWLEDGE: K, TEAM_PROJECT: ROOT, TEAM_SESSION: 'sess-team-test' }; // one manager session
+  delete ENV.CLAUDE_CODE_SESSION_ID;
   execFileSync('git', ['init', '-q'], { cwd: ROOT });
   fs.writeFileSync(path.join(ROOT, 'package.json'), JSON.stringify({ scripts: { test: 'vitest', build: 'vite build', lint: 'eslint .' } }));
 });
@@ -275,7 +276,11 @@ test('knowledge: lessons not committed or pushed are listed, with the commands t
   assert.match(ok('knowledge'), /in sync/);
 });
 
-const runDirNow = () => path.join(ROOT, '.team', 'runs', fs.readFileSync(path.join(ROOT, '.team', 'runs', 'CURRENT'), 'utf8').trim());
+const runDirNow = () => (() => { // the active run's folder (runs are found by status.json; several may be active, one per session)
+  const runs = path.join(ROOT, '.team', 'runs');
+  const act = fs.readdirSync(runs).filter((n) => { try { return !JSON.parse(fs.readFileSync(path.join(runs, n, 'status.json'), 'utf8')).ended; } catch { return false; } }).sort();
+  return path.join(runs, act[act.length - 1]);
+})();
 
 test('plan: a worker gets the shared part + its subtask; the manager gets the summary view', () => {
   bad(/No PLAN\.md yet/, 'plan', 'S1');

@@ -42,9 +42,11 @@ same on every agent host (Claude Code, Gemini CLI, Codex, …); only the mechani
    recommended option first, real options only, never "paste in Other" (R-ASK-5).
 5. **Briefs are self-contained, ≤40 lines, paths and ids only** (G10). Start from
    `node "$TEAM" brief-template <role>`.
-6. **Nothing outward without the user's yes for that exact action**: push, deploy, publish,
-   store upload, messages, paid APIs, deleting data, installing deps (G7/G8). Commit only when the
-   user asks (DEC-G-002), never with an AI trailer (G1).
+6. **Nothing outward without the user's yes for that exact action**: deploy, publish, store upload,
+   messages, paid APIs, deleting data, installing deps, any other push (G7/G8). The one standing yes:
+   each run works in its own git worktree and branch, and at the end `node "$TEAM" ship` commits it,
+   merges the latest base, pushes that branch and opens a PR to the base (DEC-G-038, DEC-G-039).
+   Merging the PR is the user's. Never an AI trailer in a commit or PR (G1, DEC-G-001).
 7. **Lost track** (new context, after /compact, resumed session) → `node "$TEAM" brief`. Never
    re-read files to rebuild state.
 8. **Stop means stop** ("dừng", "pause", "stop"): dispatch nothing new, stop running workers
@@ -53,13 +55,28 @@ same on every agent host (Claude Code, Gemini CLI, Codex, …); only the mechani
 ## 1. Start
 - `$ARGUMENTS` = `status` → `node "$TEAM" brief`, show it in Vietnamese, done.
 - `end` → `node "$TEAM" end`, done. `resume` → `node "$TEAM" resume`, continue at §4–§6 from `NEXT`.
-- An active run exists → ask: continue it or start fresh (`end --status cancelled`, then start).
+- **One run per session; any number of sessions in parallel.** Each session (chat, terminal) manages its
+  own run in its own worktree, and every run opens its own PR. `brief` lists the others as
+  `OTHER RUNS ACTIVE`: never touch them. This session already has an active run and the user gives a
+  new task → ask: continue the current one, close it (`end --status cancelled`, then start), or run the
+  new one in parallel from a new session (a new chat: `/team:lead <task>`).
+- A command says several runs are active and this session is tied to none (a host whose shell does
+  not know its session id) → pass `--run-id <id>` (the id `start` printed) on every `team.mjs` call.
 - No `.team/` yet → `node "$TEAM" init` first. It detects the stack (Flutter, JS, …) and fills the
   config from it: commands, generated code to protect, secret files, test lanes. Tell the user the
   detected stack in your first message. Workers get the stack's way of working from `onboard`
   (`## Stack`); never repeat it in briefs.
 - `node "$TEAM" start "<task, in the user's words>"` (add `--host <host>` when not on Claude Code). Keep
-  `RUN` and `TEAM_BIN` from its output.
+  `RUN` and `TEAM_BIN` from its output. It gives the run its own git worktree
+  (`WORKTREE: <path> · branch team/<run> from <base> → PR into <base>`): workers read, edit and test
+  only there (onboard tells them, the guard holds them to it), so runs never mix with each other or
+  with the user's own work. Say the base branch in your first message: the user corrects a wrong one
+  with `start --base <branch>` (or `config --set git.base='"<branch>"'`).
+  - `NOTE: the main checkout has N uncommitted change(s)` → they are not in the worktree. Tell the
+    user; if the task builds on them, they commit first and you restart the run.
+  - `WARNING: no worktree` (not a git repo, no commits yet, detached HEAD, …) → the run works in the
+    main checkout, uncommitted, the old way. Tell the user in one line.
+  - `--no-worktree` only when the user asks to work straight in the main checkout.
 - Output says `KNOWLEDGE: MISSING` (new machine, unmounted drive) → the team has no rules and no
   global decisions. Tell the user first, with the fix it prints, and ask: fix it first (recommended)
   or run without them. `KNOWLEDGE: out of sync` → mention it in one line; deal with it at §7.
@@ -184,7 +201,8 @@ Only the workers of the size picked in §3:
   dispatched, record it with `node "$TEAM" agent <role:Sx> <agentId>`.
 - **Models** (Claude Code): qa and security run on Sonnet (their agent files). For designer MODE
   `review-ui`, pass `model: "sonnet"` to the Agent call. Others inherit your model.
-- A worker's LIMITS name exact files or dirs it may write. Dev briefs point at their subtask:
+- A worker's LIMITS name exact files or dirs it may write, as paths relative to the code root (the
+  run's worktree: `brief-template` prints `CODE ROOT:`). Dev briefs point at their subtask:
   `INPUTS: node "$TEAM" plan Sx` (S: your plan in the brief itself).
 - A fix after qa/reviewer (§6) goes by SendMessage to the dev that wrote the code when it is the same
   subtask: it already knows the files.
@@ -214,29 +232,53 @@ Only the workers of the size picked in §3:
 
 **Outward action needed** (e.g. the user asked to deploy): ask the user for that exact action →
 `node "$TEAM" approve outward|push|deps|tools|delete --match "<distinct part of the command>" --quote "<their words>"`
-→ dispatch the worker with `CONFIRMED_BY_USER: <action>` in the brief. Push and commit you may run
-yourself, only when the user asked: `git add <files from dev reports>` then `git commit -m "…"` (no trailers).
+→ dispatch the worker with `CONFIRMED_BY_USER: <action>` in the brief. A run's own branch is committed
+and pushed only by `ship` (§7). A run without a worktree: commit yourself only when the user asked,
+`git add <files from dev reports>` then `git commit -m "…"` (no trailers).
 
-## 7. Finish
-Final message in Vietnamese, in this shape:
+## 7. Ship, then finish
+**Ship** (runs with a worktree), once the last qa round and the reviews are ok/warn:
+`node "$TEAM" ship --message "<one line, repo style, no trailers>"` (optional `--body-file RUN/pr-body.md`
+that you write: what changed and how it was tested, in Vietnamese). It commits everything in the
+worktree except secrets and untracked build output, merges the latest `<remote>/<base>`, pushes the
+branch and opens the PR. Its first `SHIP:` line says what happened:
+- `done · PR <url>` → report the URL.
+- `conflict` → the base moved and conflicts with the run; the merge is left in progress in the worktree.
+  **The base wins** (DEC-G-039). Dispatch dev MODE `merge` (INPUTS: `RUN/ship.md`, the conflicted files,
+  the subtasks they belong to): keep the base side's code and re-apply only what this run needs on top of
+  it, adapted to the base, without staging. Then qa MODE `verify` on the worktree (the run's ACCEPT, the
+  conflicted files first), plus reviewer when the change has logic (§3). Then `ship` again: it refuses
+  until a qa round ended ok/warn after the conflict, and it stages the resolved files itself. dev
+  returns blocked (the feature cannot work without changing the base) → ask the user.
+- `needs-verify` → the base merged cleanly but changed files this run changed too: qa MODE `verify` on
+  the worktree, then `ship` again.
+- `approval-needed` (config `git.auto_pr` is false) → ask the user, `approve push --match <branch>`, ship again.
+- `pushed` (gh missing or failed) or `local-only` (no remote) → tell the user the branch name.
+
+A conflict found later (the PR went stale): `resume <run>`, `ship` again, the same loop. At most 2
+merge rounds per run; then show the user the last conflict.
+
+**Finish.** Final message in Vietnamese, in this shape:
 ```
 ## Kết quả: <task>
 | Subtask | Vai | Kết quả |
-**File đã đổi (chưa commit):** …
+**PR:** <url> (nhánh team/<run> → <base>) · hoặc: File đã đổi (chưa commit, không có worktree): …
 **Kiểm thử:** pass … · fail … · chưa chạy … (lý do)
+**Conflict với <base>:** không có · đã giải: <files>, base thắng, qa kiểm lại <pass/fail>
 **Review / bảo mật:** …
 **Manager tự quyết (chưa xác nhận):** …       ← decisions --run --status unconfirmed
 **Bạn đã chốt:** DEC-…                         ← decisions --run --status active
 **Cần bạn quyết / còn mở:** …
-**Commit message gợi ý:** <one line, repo style, no trailers>
+**Commit:** <the ship message> · (no worktree: **Commit message gợi ý:** <one line, repo style, no trailers>)
 **Kiến thức chưa sang máy khác:** R-…, DEC-G-… (commit + push repo ai-agents-team?)   ← only when `knowledge` lists some
 **Token:** <the line from `usage --short`>
 ```
 Before writing it, run `node "$TEAM" knowledge` and `node "$TEAM" usage --short` (one turn, two
 calls). Lessons and global decisions recorded on this
 machine reach other machines only after a commit + push of the ai-agents-team repo. On the user's yes,
-run the commands it prints (push needs `approve push`). Then `node "$TEAM" end`. Do not commit or
-push anything unless the user asks.
+run the commands it prints (push needs `approve push`). Then `node "$TEAM" end`: the worktree stays
+while its PR is open; `node "$TEAM" worktree prune` removes the clean ones whose PR is merged. Apart
+from `ship`, do not commit or push anything unless the user asks.
 
 ## 8. Learn from corrections
 When the user corrects the team ("sai rồi", "đừng…", "sao lại…"):

@@ -34,9 +34,9 @@ before(() => {
   fs.writeFileSync(FAKE, FAKE_CLI, { mode: 0o755 });
   ENV = {
     ...process.env, TEAM_TEST_HOME: HOME, TEAM_KNOWLEDGE: KNOWLEDGE, TEAM_PROJECT: ROOT, FAKE_CALLS: CALLS,
-    TEAM_CLAUDE_BIN: FAKE, TEAM_GEMINI_BIN: FAKE, TEAM_CODEX_BIN: FAKE,
+    TEAM_CLAUDE_BIN: FAKE, TEAM_GEMINI_BIN: FAKE, TEAM_CODEX_BIN: FAKE, TEAM_SESSION: 'sess-hosts',
   };
-  for (const k of ['CLAUDECODE', 'GEMINI_CLI', 'CODEX_SANDBOX', 'CODEX_MANAGED_BY_NPM', 'CODEX_HOME', 'TEAM_HOST', 'TEAM_ROLE']) delete ENV[k];
+  for (const k of ['CLAUDECODE', 'GEMINI_CLI', 'CODEX_SANDBOX', 'CODEX_MANAGED_BY_NPM', 'CODEX_HOME', 'TEAM_HOST', 'TEAM_ROLE', 'CLAUDE_CODE_SESSION_ID']) delete ENV[k];
   execFileSync('git', ['init', '-q'], { cwd: ROOT });
   fs.mkdirSync(path.join(ROOT, 'src'), { recursive: true });
   fs.writeFileSync(path.join(ROOT, 'src', 'app.ts'), 'export const a = 1;\n');
@@ -49,7 +49,11 @@ function team(...args) { return execFileSync('node', [TEAM, ...args], { cwd: ROO
 const run = (args, env = {}) => spawnSync('node', [TEAM, ...args], { cwd: ROOT, env: { ...ENV, ...env }, encoding: 'utf8' });
 const calls = () => (fs.existsSync(CALLS) ? fs.readFileSync(CALLS, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
 const abs = (p) => path.join(ROOT, p);
-const RUN = () => path.join(ROOT, '.team', 'runs', fs.readFileSync(path.join(ROOT, '.team', 'runs', 'CURRENT'), 'utf8').trim());
+const RUN = () => (() => { // the active run's folder (runs are found by status.json; several may be active, one per session)
+  const runs = path.join(ROOT, '.team', 'runs');
+  const act = fs.readdirSync(runs).filter((n) => { try { return !JSON.parse(fs.readFileSync(path.join(runs, n, 'status.json'), 'utf8')).ended; } catch { return false; } }).sort();
+  return path.join(runs, act[act.length - 1]);
+})();
 function brief(role, extra = '') {
   return [`TASK: ${role} job`, `RUN: ${RUN()}`, `TEAM: ${TEAM}`, 'INPUTS: RUN/TASK.md', 'LIMITS: RUN only', 'ACCEPT: §R block', extra].join('\n');
 }

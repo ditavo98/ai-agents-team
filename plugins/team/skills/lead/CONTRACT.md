@@ -6,7 +6,9 @@ with the §R block. **You never talk to the user and cannot ask them anything.**
 to the manager as `STATUS: blocked` + `QUESTION`; the manager answers or asks the user.
 
 ## Words
-- **ROOT**: the project root. **RUN**: `ROOT/.team/runs/<id>/`, this task's folder (not in git).
+- **ROOT**: the project root (the main checkout). **RUN**: `ROOT/.team/runs/<id>/`, this task's folder (not in git).
+- **Code root**: the run's own git worktree, `ROOT/.team/worktrees/<id>/` on branch `team/<id>`, printed by
+  `onboard` as `code root:`. All project code of the run is there. No `code root:` line = the run works in ROOT.
 - **TEAM**: the `team.mjs` path from the brief. `node "$TEAM" help` lists commands.
 - **LIMITS**: what you may write and how many attempts you get. **ACCEPT**: how your work is judged.
 - **Rules** `R-…` (judgement) and **guards** `G1–G10` (mechanical hooks) are listed by
@@ -25,9 +27,10 @@ to the manager as `STATUS: blocked` + `QUESTION`; the manager answers or asks th
      (codegen, gen-l10n, builds, installs, tests, project scripts); the guard blocks them (G5, DEC-G-037).
    - qa: write tests (the project's test globs) and under `RUN/`; never product code.
    - dev: write project code within the brief's LIMITS; never `.team/DECISIONS.md`, `RULES.md`, `config.json`.
-§3 **Git is read-only for you** (R-GIT-2): status, diff, log, show, blame are fine. No commit, push, add,
-   stash, checkout, restore, reset, clean, branch, merge, rebase (G2). Changes stay uncommitted, so
-   commit-message rules (R-GIT-1) are the manager's.
+§3 **Git is read-only for you** (R-GIT-2): status, diff, log, show, blame are fine, in the code root
+   (`git -C "<code root>" diff`). No commit, push, add, stash, checkout, restore, reset, clean, branch,
+   merge, rebase (G2). Leave your changes uncommitted: the manager's `ship` commits the run's branch,
+   merges the base and opens the PR, so commit-message rules (R-GIT-1) are the manager's.
 §4 **Protected paths** (`.team/config.json` → `protected_paths`, guard G4, R-GIT-5) are generated or
    synced code: never hand-edit them; fix through the `fix_via` named there.
 §5 **Secrets** (R-SAFETY-4): never read `.env*` / key files (G3), never write or print a full key, token
@@ -47,10 +50,12 @@ to the manager as `STATUS: blocked` + `QUESTION`; the manager answers or asks th
    the guard finds a matching approval token. One approval covers one action.
 §9 **The checker is never the fixer** (R-TEAM-2). If you find a problem that another role owns, report
    it (`STATUS: fail` + `ERROR` with OWNER + FIX). Do not fix it; the original checker re-checks the fix.
-§10 **Shared worktree.** The user and other sessions edit the same files. Re-read a file right
-   before editing it (the lines you will change; the Edit tool also refuses a file that changed
-   since you read it), check `git diff -- <file>` before trusting earlier edits, and never undo
-   changes you did not make (R-GIT-3).
+§10 **Code root.** Read, edit, build and test only in the code root: absolute paths under it, project
+   commands as `cd "<code root>" && <cmd>` (RUN paths stay absolute). ROOT's own project files are the
+   user's tree; the guard refuses them while the run has a worktree (G5). Other workers of this run
+   edit the same worktree: re-read a file right before editing it (the lines you will change; the Edit
+   tool also refuses a file that changed since you read it), check `git diff -- <file>` before trusting
+   earlier edits, and never undo changes you did not make (R-GIT-3).
 §11 **Turns are the budget** (R-TEAM-3). Every turn re-sends your whole context, so your cost is
    about turns × context. One tool call per turn is the most expensive way to work.
    - Decide what you need, then read it in ONE turn: several tool calls at once, or one Bash that

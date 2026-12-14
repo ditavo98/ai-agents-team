@@ -20,7 +20,8 @@ const PLAIN = 'sess-plain';
 before(() => {
   HOME = fs.mkdtempSync(path.join(os.tmpdir(), 'team-home-'));
   ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'team-proj-')));
-  ENV = { ...process.env, TEAM_TEST_HOME: HOME, TEAM_KNOWLEDGE: KNOWLEDGE, TEAM_PROJECT: ROOT };
+  ENV = { ...process.env, TEAM_TEST_HOME: HOME, TEAM_KNOWLEDGE: KNOWLEDGE, TEAM_PROJECT: ROOT, TEAM_SESSION: MGR };
+  delete ENV.CLAUDE_CODE_SESSION_ID;
   execFileSync('git', ['init', '-q'], { cwd: ROOT });
   fs.mkdirSync(path.join(ROOT, 'src', 'generated'), { recursive: true });
   fs.writeFileSync(path.join(ROOT, 'src', 'app.ts'), 'export const a = 1;\n');
@@ -335,6 +336,7 @@ test('team.mjs end releases the manager session', () => {
   hook('prompt', { session_id: sid, prompt: '/team:lead x' });
   denies(pre(sid, null, 'Edit', { file_path: abs('src/app.ts') }), 'G5');
   pre(sid, null, 'Bash', { command: `node "${TEAM}" end` });
+  hook('post', { session_id: sid, tool_name: 'Bash', tool_input: { command: `node "${TEAM}" end` }, tool_response: { stdout: 'run x closed (done)' } }); // after the command ran
   allows(pre(sid, null, 'Edit', { file_path: abs('src/app.ts') }));
 });
 test('SubagentStop requires the §R block from team workers', () => {
@@ -383,7 +385,11 @@ test('hooks record Claude subagents: dispatch → running, SubagentStop → STAT
   hook('subagent-stop', { session_id: MGR, agent_id: 'agent-dev-9', agent_type: 'team:dev', agent_transcript_path: tp, transcript_path: '/x/main.jsonl', last_assistant_message: 'STATUS: ok\nNEXT: qa re-check' });
   // the manager sees how big its context is and whether its cache (~5 min) is still warm
   assert.match(team('brief'), /dev:S3=done\(ok\) round 2 id=agent-dev-9 ctx=45k idle=0m \(cache warm\)/);
-  const recFile = path.join(ROOT, '.team', 'runs', fs.readFileSync(path.join(ROOT, '.team', 'runs', 'CURRENT'), 'utf8').trim(), 'workers', 'dev-S3.json');
+  const recFile = path.join((() => { // the active run's folder (runs are found by status.json; several may be active, one per session)
+  const runs = path.join(ROOT, '.team', 'runs');
+  const act = fs.readdirSync(runs).filter((n) => { try { return !JSON.parse(fs.readFileSync(path.join(runs, n, 'status.json'), 'utf8')).ended; } catch { return false; } }).sort();
+  return path.join(runs, act[act.length - 1]);
+})(), 'workers', 'dev-S3.json');
   const rec = JSON.parse(fs.readFileSync(recFile, 'utf8'));
   assert.equal(rec.rounds, 2);
   assert.equal(rec.transcript, tp);

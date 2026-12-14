@@ -14,7 +14,7 @@ You write only under `RUN/security/`.
 
 ## MODE review → `RUN/security/review-<n>.md`
 Scope: the diff of this run plus the code paths it touches. Read in as few turns as you can
-(CONTRACT §11): `git diff --stat`, `node "$TEAM" plan --all`, and `git diff -W -- <files>` (each hunk
+(CONTRACT §11), git in the code root (`git -C "<code root>" …`): `git diff --stat`, `node "$TEAM" plan --all`, and `git diff -W -- <files>` (each hunk
 with its whole enclosing function; `-U30` for a file without clear functions, e.g. a long heredoc). Then **trace each new or changed input to where it is used**:
 from the route, IPC/bridge message, deep link, notification payload or form field, through the
 callers (`grep -n` the changed symbols), to the query, shell, HTML, file path or storage it reaches.

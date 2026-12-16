@@ -36,11 +36,14 @@ export function priceOf(model) {
 // A turn that writes most of the context the previous turn had cached = the cache expired or broke.
 const MISS_MIN_TOKENS = 20000;
 
+/** How many questions one shell command asks the code graph (`team.mjs graph query|explain|affected|path`). */
+const graphQuestions = (cmd) => (/team\.mjs|\$\{?TEAM/.test(String(cmd || '')) ? (String(cmd).match(/\sgraph\s+(?:query|explain|affected|path)\s/g) || []).length : 0);
+
 /** Sum the usage of one transcript (optionally only assistant turns inside [from, to]). */
 export function transcriptUsage(file, { from = null, to = null } = {}) {
   const u = {
     turns: 0, calls: 0, input: 0, cacheWrite: 0, cacheWrite1h: 0, cacheRead: 0, output: 0, maxCtx: 0, lastCtx: 0,
-    model: null, usd: 0, usdRead: 0, usdWrite: 0, usdOut: 0, usdIn: 0, misses: 0, priced: true,
+    model: null, usd: 0, usdRead: 0, usdWrite: 0, usdOut: 0, usdIn: 0, misses: 0, graph: 0, priced: true,
   };
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch { return u; }
@@ -51,15 +54,20 @@ export function transcriptUsage(file, { from = null, to = null } = {}) {
     if (j.type !== 'assistant' || !j.message?.usage) continue;
     if ((from && j.timestamp && j.timestamp < from) || (to && j.timestamp && j.timestamp > to)) continue;
     const id = j.message.id || j.uuid;
-    const m = msgs.get(id) || { usage: null, tools: new Set(), model: null, ts: j.timestamp || '' };
+    const m = msgs.get(id) || { usage: null, tools: new Set(), graph: 0, model: null, ts: j.timestamp || '' };
     m.usage = j.message.usage;
     m.model = j.message.model || m.model;
     // one line per content block, sharing the message id: count each tool_use once
-    (j.message.content || []).forEach((c, i) => { if (c.type === 'tool_use') m.tools.add(c.id || `${j.uuid || line.length}:${i}`); });
+    (j.message.content || []).forEach((c, i) => {
+      if (c.type !== 'tool_use') return;
+      const key = c.id || `${j.uuid || line.length}:${i}`;
+      if (!m.tools.has(key)) m.graph += graphQuestions(c.input?.command);
+      m.tools.add(key);
+    });
     msgs.set(id, m);
   }
   let prevCtx = 0;
-  for (const { usage: x, tools, model } of [...msgs.values()].sort((a, b) => a.ts.localeCompare(b.ts))) {
+  for (const { usage: x, tools, graph, model } of [...msgs.values()].sort((a, b) => a.ts.localeCompare(b.ts))) {
     const p = priceOf(model);
     if (!p.known && model && !model.startsWith('<')) u.priced = false;
     const created = x.cache_creation_input_tokens || 0;
@@ -67,6 +75,7 @@ export function transcriptUsage(file, { from = null, to = null } = {}) {
     const ctx = (x.input_tokens || 0) + created + (x.cache_read_input_tokens || 0);
     u.turns++;
     u.calls += tools.size;
+    u.graph += graph;
     u.input += x.input_tokens || 0;
     u.cacheWrite += created;
     u.cacheWrite1h += w1h;
@@ -158,7 +167,7 @@ export function runTranscripts(root, dir, st) {
 /** Rows for every agent of the run plus totals. */
 export function runUsage(root, dir, st) {
   const { managers, workers, from, to } = runTranscripts(root, dir, st);
-  const SUM = ['turns', 'calls', 'input', 'cacheWrite', 'cacheWrite1h', 'cacheRead', 'output', 'usd', 'usdRead', 'usdWrite', 'usdOut', 'usdIn', 'misses'];
+  const SUM = ['turns', 'calls', 'input', 'cacheWrite', 'cacheWrite1h', 'cacheRead', 'output', 'usd', 'usdRead', 'usdWrite', 'usdOut', 'usdIn', 'misses', 'graph'];
   const rows = [];
   if (managers.length) {
     const m = { maxCtx: 0, model: null, priced: true };

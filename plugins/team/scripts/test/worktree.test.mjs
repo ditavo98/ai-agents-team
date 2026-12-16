@@ -34,7 +34,7 @@ else if (a[0] === 'pr' && a[1] === 'view') process.stdout.write(fs.existsSync(d 
 else process.exit(1);
 `);
   fs.chmodSync(gh, 0o755);
-  ENV = { ...process.env, TEAM_TEST_HOME: HOME, TEAM_KNOWLEDGE: KNOWLEDGE, TEAM_PROJECT: ROOT, TEAM_GH_BIN: gh, GH_STUB_DIR: HOME, TEAM_SESSION: MGR };
+  ENV = { ...process.env, TEAM_TEST_HOME: HOME, TEAM_KNOWLEDGE: KNOWLEDGE, TEAM_PROJECT: ROOT, TEAM_GH_BIN: gh, GH_STUB_DIR: HOME, TEAM_SESSION: MGR, TEAM_GRAPHIFY_BIN: '/nonexistent/graphify' };
   delete ENV.TEAM_ROLE; delete ENV.CLAUDE_CODE_SESSION_ID;
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', REMOTE]);
   git('init', '-q', '-b', 'main');

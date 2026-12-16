@@ -19,7 +19,7 @@ before(() => {
   ROOT = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'team-proj-')));
   K = path.join(HOME, 'knowledge');
   fs.cpSync(REAL_KNOWLEDGE, K, { recursive: true });
-  ENV = { ...process.env, TEAM_TEST_HOME: HOME, TEAM_KNOWLEDGE: K, TEAM_PROJECT: ROOT, TEAM_SESSION: 'sess-team-test' }; // one manager session
+  ENV = { ...process.env, TEAM_TEST_HOME: HOME, TEAM_KNOWLEDGE: K, TEAM_PROJECT: ROOT, TEAM_SESSION: 'sess-team-test', TEAM_GRAPHIFY_BIN: '/nonexistent/graphify' }; // one manager session
   delete ENV.CLAUDE_CODE_SESSION_ID;
   execFileSync('git', ['init', '-q'], { cwd: ROOT });
   fs.writeFileSync(path.join(ROOT, 'package.json'), JSON.stringify({ scripts: { test: 'vitest', build: 'vite build', lint: 'eslint .' } }));

@@ -66,6 +66,9 @@ same on every agent host (Claude Code, Gemini CLI, Codex, …); only the mechani
   config from it: commands, generated code to protect, secret files, test lanes. Tell the user the
   detected stack in your first message. Workers get the stack's way of working from `onboard`
   (`## Stack`); never repeat it in briefs.
+  - JS/TS: `init` also builds the project's code graph, once; it is kept and refreshed by itself.
+    `code graph: NOT built, graphify is not installed` → before `start`, ask the user: install it now with
+    the printed command (recommended; the user runs it, never you), then run `init` again, or go on without.
 - `node "$TEAM" start "<task, in the user's words>"` (add `--host <host>` when not on Claude Code). Keep
   `RUN` and `TEAM_BIN` from its output. It gives the run its own git worktree
   (`WORKTREE: <path> · branch team/<run> from <base> → PR into <base>`): workers read, edit and test

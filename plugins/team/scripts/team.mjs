@@ -20,6 +20,7 @@ import {
 } from './lib/hosts.mjs';
 import { runUsage } from './lib/usage.mjs';
 import { STACKS, detectStack, stackDefaults, stackGuidance, stackLine } from './lib/stacks.mjs';
+import { GRAPH_INSTALL, graphConfigProblem, graphDir, projectGraphDir, hasGraph, graphStatus, updateProjectGraph, graphFor, askGraph, graphGuidance } from './lib/graph.mjs';
 
 // ---------------------------------------------------------------- args
 function parseArgs(argv) {
@@ -215,11 +216,24 @@ function addGitExclude(root, lines) {
   if (add.length) { fs.mkdirSync(path.dirname(ex), { recursive: true }); fs.appendFileSync(ex, (cur.endsWith('\n') || !cur ? '' : '\n') + add.join('\n') + '\n'); }
   return true;
 }
+/** The code graph of a JS/TS project is built once, here, and kept. Says nothing on other stacks. */
+function initGraph(root, cfg, stack) {
+  const g = graphStatus(cfg, stack);
+  if (g.on) {
+    const u = updateProjectGraph(root);
+    out(u.ok ? `code graph: built in ${u.seconds}s${u.size ? ` (${u.size})` : ''}, kept in .team/state/graph/project; from now on only changed files are read again`
+      : `code graph: NOT built (${u.problem}). The next run tries again; until then workers search the code.`);
+  } else if (g.missing) {
+    out(`code graph: NOT built, ${g.why}. ASK THE USER to install it now: ${GRAPH_INSTALL}. Then run init again: it builds the graph.`);
+  }
+}
 function cmdInit({ opt }) {
   const root = path.resolve(String(opt.root || ROOT));
   const td = teamDir(root);
   if (hasTeam(root) && !opt.force) {
     out(`.team/ already exists in ${root}. Nothing changed. (--force rewrites config.json only)`);
+    const cfg = loadConfig(root);
+    if (!hasGraph(projectGraphDir(root))) initGraph(root, cfg, cfg.stack || detectStack(root)); // e.g. graphify was installed after the first init
     return;
   }
   fs.mkdirSync(path.join(td, 'runs'), { recursive: true });
@@ -246,6 +260,7 @@ function cmdInit({ opt }) {
   if (cfg.secret_globs.length) out(`detected secret_globs: ${cfg.secret_globs.join(', ')}`);
   if (cfg.notes) out(`notes: ${cfg.notes}`);
   out(excluded ? 'added .team/runs/, .team/state/ and .team/worktrees/ to .git/info/exclude (local only; .gitignore untouched)' : 'not a git repo: nothing excluded');
+  initGraph(root, cfg, st);
   out('CONFIRM WITH THE USER before work starts: stack, commands, protected_paths (generated/synced code), approval mode (plan|auto|phase).');
 }
 /** Which stack this repo is, and the config values that follow from it. Changes nothing unless --out. */
@@ -306,7 +321,7 @@ function cmdConfig({ opt }) {
   if (sp) fail(sp);
   const wp = workersConfigProblem(cfg.workers);
   if (wp) fail(wp);
-  const gp = gitConfigProblem(cfg.git);
+  const gp = gitConfigProblem(cfg.git) || graphConfigProblem(cfg.graph);
   if (gp) fail(gp);
   if (changed.length) { writeJSON(f, cfg); out(`config updated: ${changed.join(', ')}`); }
   out(JSON.stringify(loadConfig(ROOT), null, 2));
@@ -356,6 +371,11 @@ function cmdStart({ pos, opt }) {
     }
   } else if (cfg.git.worktree && !opt['no-worktree']) {
     out(`WARNING: no worktree for this run (${wt.none}). The team works in the main checkout, uncommitted, the old way. Tell the user.`);
+  }
+  if (graphStatus(cfg, cfg.stack || detectStack(ROOT)).on) {
+    let g = updateProjectGraph(ROOT); // built here when `init` could not
+    if (g.ok && st.worktree) { const r = graphFor(ROOT, st).update(); g = { ...r, seconds: g.seconds + r.seconds }; }
+    out(g.ok ? `code graph ready (${g.seconds}s)` : `NOTE: code graph not ready (${g.problem}). Workers search the code instead; nothing else changes.`);
   }
   cmdBrief({ opt: {} });
 }
@@ -754,12 +774,47 @@ function cmdWorktree({ pos, opt }) {
       if (opt['dry-run']) { out(`would remove ${r.path}${w?.branch ? ` and branch ${w.branch}` : ''}`); continue; }
       const rm = git(['worktree', 'remove', r.path]);
       if (!rm.ok) { keep(`git worktree remove: ${firstLine(rm.err)}`); continue; }
+      fs.rmSync(graphDir(ROOT, r.id), { recursive: true, force: true }); // the run's copy; the project's graph stays
       const bd = w?.branch ? git(['branch', '-d', w.branch]) : { ok: true };
       out(`removed ${r.path}${w?.branch ? (bd.ok ? ` and branch ${w.branch}` : ` (branch ${w.branch} kept: ${firstLine(bd.err)})`) : ''}`);
     }
     return;
   }
   fail('Usage: team.mjs worktree [show] | list | prune [--dry-run]');
+}
+
+// ---------------------------------------------------------------- code graph (JS/TS projects with graphify; lib/graph.mjs)
+const GRAPH_OPTS = { query: ['budget', 'depth'], explain: [], affected: ['depth'], path: [] };
+function cmdGraph({ pos, opt }) {
+  requireTeam();
+  const r = resolveRun(ROOT, HINT);
+  if (!r.id && (r.missing || r.active.length)) requireRun(); // several runs: never answer from another one's code
+  const [sub = 'status', ...words] = pos;
+  const cfg = loadConfig(ROOT);
+  const g = graphStatus(cfg, cfg.stack || detectStack(ROOT));
+  const { dir, codeRoot, update } = graphFor(ROOT, r.id ? loadStatus(ROOT, r.id) : null);
+  if (sub === 'status') {
+    out(g.on ? `code graph: on · ${hasGraph(dir) ? dir : 'built at the first question'}` : `code graph: off (${g.why})${g.missing ? `. The user installs it: ${GRAPH_INSTALL}` : ''}`);
+    return;
+  }
+  const allowed = GRAPH_OPTS[sub];
+  const usage = 'Usage: graph query "<words>" [--budget 2000] [--depth 2] | explain "<Name>" | affected "<Name>" [--depth 2] | path "<A>" "<B>" | status';
+  if (!allowed) fail(usage);
+  if (sub === 'path' ? words.length !== 2 : !words.length) fail(usage);
+  if (!g.on) fail(`no code graph here: ${g.why}. Search the code instead (grep).`);
+  const flags = [];
+  for (const [k, v] of Object.entries(opt)) {
+    if (k === 'run-id') continue;
+    if (!allowed.includes(k)) fail(`graph ${sub} does not take --${k}. ${usage}`);
+    if (!/^[1-9]\d*$/.test(String(v))) fail(`--${k} takes a whole number ≥ 1`);
+    flags.push(`--${k}`, String(v));
+  }
+  const u = update(); // the code changes during a run: never answer from an old graph without saying so
+  if (!u.ok && !hasGraph(dir)) fail(`code graph not built (${u.problem}). Search the code instead (grep).`);
+  if (!u.ok) out(`WARNING: graph not refreshed (${u.problem}): it may miss this run's latest edits.`);
+  const a = askGraph(dir, codeRoot, [sub, ...(sub === 'path' ? words : [words.join(' ')]), ...flags]);
+  if (!a.ok) fail(`graphify ${sub} failed: ${a.text}. Search the code instead (grep).`);
+  out(a.text);
 }
 
 // ---------------------------------------------------------------- brief
@@ -946,7 +1001,7 @@ function cmdUsage({ pos, opt }) {
   const roles = Object.entries(byRole).sort((a, b) => b[1] - a[1]).map(([r, w]) => `${r} ${pct(w)}`).join(' · ');
   const missed = rows.filter((r) => r.misses).map((r) => `${r.key}×${r.misses}`).join(', ');
   if (opt.short) {
-    out(`${usd(total.usd)} at list price · ${total.turns} turns (workers ${perTurn} tool calls/turn) · ${roles}${total.misses ? ` · cache misses ${total.misses}` : ''}`);
+    out(`${usd(total.usd)} at list price · ${total.turns} turns (workers ${perTurn} tool calls/turn) · ${roles}${total.misses ? ` · cache misses ${total.misses}` : ''}${total.graph ? ` · graph questions ${total.graph}` : ''}`);
     return;
   }
   out(`Token usage of run ${id} (Claude Code transcripts; CLI workers on gemini/codex are not counted)`);
@@ -957,6 +1012,7 @@ function cmdUsage({ pos, opt }) {
   out(`total: ${total.turns} turns · ${usd(total.usd)} at list price (output ${pct(total.usdOut)} · cache read ${pct(total.usdRead)} · cache write ${pct(total.usdWrite)} · uncached input ${pct(total.usdIn)})`);
   out(`by role: ${roles}`);
   out(`cache: writes ${k(total.cacheWrite - total.cacheWrite1h)} at 5-minute TTL, ${k(total.cacheWrite1h)} at 1-hour TTL · cache misses: ${total.misses}${missed ? ` (${missed}: a turn re-wrote its whole context, usually after a pause over the TTL)` : ''}`);
+  if (total.graph) out(`code graph: ${total.graph} question(s) (${rows.filter((r) => r.graph).map((r) => `${r.key} ${r.graph}`).join(' · ')})`);
   out('Prices: list $/MTok in lib/usage.mjs (cache read 0.05× input on Opus/Sonnet 5.5, write 1.25× at 5-minute TTL, 2× at 1-hour TTL). On a subscription this maps to usage limits, not dollars.');
   if (!total.priced) out('note: some models are not in the price table; they were priced as Opus 5.5.');
   if (wTurns && Number(perTurn) < 1.5) out(`hint: workers average ${perTurn} tool calls per turn; every turn re-sends the whole context. Batch reads (CONTRACT §11).`);
@@ -1203,6 +1259,7 @@ function cmdOnboard({ opt }) {
   if (guide.length) {
     out(`\n## Stack: ${guide[0]}`);
     for (const l of guide.slice(1)) out(l);
+    if (graphStatus(cfg, st).on && currentRunId(ROOT, HINT)) for (const l of graphGuidance(role, TEAM_BIN)) out(`- ${l}`);
   }
   out('\n## Decisions for your role (do not re-ask; cite the id)');
   const inForce = new Set([...rules.map((e) => e.m?.[1]), ...inContract]);
@@ -1567,7 +1624,7 @@ function cmdLint({ opt }) {
       if (sp) problems.push(['error', cfgFile, sp]);
       const wp = workersConfigProblem(raw.workers);
       if (wp) problems.push(['error', cfgFile, wp]);
-      const gp = gitConfigProblem(raw.git);
+      const gp = gitConfigProblem(raw.git) || graphConfigProblem(raw.graph);
       if (gp) problems.push(['error', cfgFile, gp]);
     }
   }
@@ -1585,7 +1642,7 @@ setup [--home <ai-agents-team repo>/knowledge]   remember where the shared RULES
 knowledge                                is it loaded here? anything not shared with other machines? (+ commands)
 install claude|gemini|codex|skill|agents-md  wire the team into an agent host (see README)
 playbook [--host claude|gemini|codex|generic] [args]   the manager playbook (entry point on non-Claude hosts)
-init [--force]                           create .team/ in this repo: detects the stack and fills the config from it
+init [--force]                           create .team/ in this repo: detects the stack, fills the config from it, builds the code graph (JS/TS)
 detect [--out proposal.json]             which stack this repo is (flutter, js, …) and the config it implies (changes nothing)
 config [--from proposal.json] [--set key=<json>]   show / update .team/config.json
 start "<task>" [--approval plan|auto|phase] [--host h] [--base <branch>] [--no-worktree]
@@ -1597,6 +1654,8 @@ ship --message "<commit msg>" [--title t] [--body-file f] [--qa-skipped --quote 
                                          commit the run's worktree, merge the latest base (stops on conflict or overlap
                                          until qa re-verifies), push the branch, open the PR (gh)
 worktree [show] | list | prune [--dry-run]   the run's worktree · all of them · remove clean ones whose PR is merged
+graph query "<words>" [--budget n] | explain "<Name>" | affected "<Name>" | path "<A>" "<B>" | status
+                                         ask the code graph: the run's code, or the project's when no run is active (JS/TS, graphify)
 brief [--if-active] [--hook]             compact state of the active run
 brief-template <role>                    skeleton of a self-contained worker brief
 plan <S1[,S2…]> | --all | --summary     a worker's part of PLAN.md (+ what it depends on) | every subtask | the manager's view
@@ -1624,7 +1683,7 @@ const CMDS = {
   'brief-template': cmdBriefTemplate, plan: cmdPlan, usage: cmdUsage, phase: cmdPhase, set: cmdSet, agent: cmdAgent, question: cmdQuestion,
   answer: cmdAnswer, approve: cmdApprove, approvals: cmdApprovals, decide: cmdDecide, decisions: cmdDecisions,
   lesson: cmdLesson, rules: cmdRules, 'design-history': cmdDesignHistory, onboard: cmdOnboard, lint: cmdLint,
-  ship: cmdShip, worktree: cmdWorktree, worker: cmdWorker, wait: cmdWait, workers: cmdWorkers, kill: cmdKill, playbook: cmdPlaybook, install: cmdInstall,
+  ship: cmdShip, worktree: cmdWorktree, graph: cmdGraph, worker: cmdWorker, wait: cmdWait, workers: cmdWorkers, kill: cmdKill, playbook: cmdPlaybook, install: cmdInstall,
 };
 const [cmd, ...rest] = process.argv.slice(2);
 if (!cmd || cmd === 'help' || cmd === '--help') { out(HELP); process.exit(0); }

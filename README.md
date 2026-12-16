@@ -224,6 +224,28 @@ Mỗi worker nhận một mục `## Stack` trong `onboard`, ghi cách build, tes
 | Làn qa | `**/test/**`, `**/integration_test/**`, `**/test_driver/**`, `**/*_test.dart` | mặc định |
 | Vai được dặn | dev: theo state/routing/DI sẵn có, chạy codegen sau khi sửa class có annotation, `dart analyze`, `mounted` sau `await`; qa: không bao giờ `flutter run`, build → `adb install -r` → `am start`, simulator iOS, không `flutter install`; reviewer/security/designer: theo Flutter | `node --check`, `tsc --noEmit`, `npm audit` |
 
+### Bản đồ code (graphify, chỉ JS/TS)
+Trên dự án JS/TS có cài [graphify](https://github.com/Graphify-Labs/graphify), worker hỏi "code này nằm ở đâu, ai dùng nó"
+qua một graph thay vì grep cả repo. Graph chỉ là bản đồ: worker vẫn phải mở đúng đoạn code để dẫn `file:line`, và grep lại
+trước khi kết luận về mọi nơi gọi.
+
+```bash
+uv tool install graphifyy          # cài một lần mỗi máy (hoặc pipx install graphifyy)
+team.mjs graph status              # bật hay tắt, vì sao
+team.mjs graph query "login google oauth"   # hỏi bằng từ tiếng Anh hoặc tên trong code
+team.mjs graph explain "useAuth" · graph affected "useAuth" · graph path "A" "B"
+```
+- `init` dựng graph **một lần** (khoảng 10 giây với 1.200 file) và giữ luôn ở `.team/state/graph/project/`; từ đó chỉ đọc lại file đã đổi.
+  Dự án đã `init` từ trước thì run kế tiếp tự dựng, hoặc chạy lại `init`. Mỗi tuần graph được đọc lại toàn bộ một lần để không sai lệch dần.
+- Mỗi run chép graph đó cho worktree của mình (`.team/state/graph/<run>/`, khoảng 1–4 giây) và cập nhật trước mỗi câu hỏi, nên các run
+  song song không trả lời lẫn code của nhau. Bản chép bị xoá cùng worktree khi `worktree prune`; graph gốc được giữ lại (chỉ dựng lại từ đầu nếu bạn chuyển repo sang thư mục khác).
+- Không có run nào đang chạy thì `graph query` trả lời từ graph gốc. Graph không vào cây code hay PR.
+- Chỉ dùng bộ phân tích cú pháp chạy trên máy: không gọi model, không cần key, không gửi code ra ngoài. Không sửa `CLAUDE.md`, không cài git hook.
+- Chưa cài graphify: `init` nhắc manager hỏi bạn cài. Không cài, hoặc dựng lỗi: đội làm như cũ. Tắt hẳn: `team.mjs config --set graph=false`.
+- **Không bật cho Flutter** (DEC-G-040). Đo 12/2026 với graphify 0.9.130: trong số file import một symbol JS/TS viết tay, graph tìm ra
+  khoảng 99%; với class Dart chỉ 15–23% số file dùng nó, nên plan sẽ sót file. Muốn thêm stack thì đo lại rồi sửa `GRAPH_STACKS` trong `lib/graph.mjs`.
+- So token trước và sau: `team.mjs usage` in thêm số câu hỏi graph của từng worker.
+
 Thêm stack mới: viết `detect…`, `…Defaults` và `…Guidance` trong `lib/stacks.mjs`, không đụng phần lõi.
 
 ## Lint rules chạy bằng máy (`plugins/team/scripts/guard.mjs`)
@@ -273,6 +295,7 @@ Token duyệt chỉ do manager ghi **sau khi bạn đồng ý**, kèm nguyên v�
   "lanes": { "qa": ["**/*.test.*", "tests/**"], "designer": [] },
   "outward_commands": ["^make deploy"],
   "secret_globs": [],
+  "graph": "auto",                     // bản đồ code graphify, chỉ JS/TS; false = tắt
   "workers": { "reviewer": "codex" },  // tuỳ chọn: vai → agent CLI chạy vai đó
   "git": {
     "worktree": true,                  // mỗi run một worktree + nhánh team/<run>; false = làm ở thư mục chính như cũ
@@ -288,7 +311,7 @@ State theo máy (session manager, token, đường dẫn knowledge) nằm ở `~
 
 ## Phát triển
 ```bash
-npm test                 # 78 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install), worktree + ship (conflict, qa kiểm lại, PR qua gh giả lập, nhiều run song song)
+npm test                 # 89 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install), worktree + ship (conflict, qa kiểm lại, PR qua gh giả lập, nhiều run song song), graph JS/TS (graphify giả lập)
 npm run lint             # team.mjs lint (ledgers, agents, hooks)
 claude plugin validate plugins/team
 ```
@@ -302,6 +325,7 @@ Cấu trúc thư mục:
 - `scripts/guard.mjs`: hook guard (`--host claude|gemini`).
 - `scripts/lib/hosts.mjs`: mọi khác biệt giữa các agent (lệnh headless, định dạng hook, file cài đặt).
 - `scripts/lib/stacks.mjs`: mọi khác biệt giữa các stack (nhận diện, config mặc định, hướng dẫn theo vai).
+- `scripts/lib/graph.mjs`: bản đồ code cho JS/TS (gọi graphify đã cài trên máy).
 
 ## Giới hạn đã biết
 - Adapter Gemini CLI và Codex viết theo tài liệu của hai CLI này và mới được kiểm bằng CLI giả lập trong test, chưa chạy

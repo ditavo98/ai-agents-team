@@ -115,6 +115,7 @@ export const DEFAULT_CONFIG = {
     auto_pr: true, // ship pushes the run's branch and opens the PR without asking again; false = needs `approve push`
     copy: [], // git-ignored local files the build needs (e.g. ".env"), copied into each new worktree, never read
   },
+  graph: 'auto', // code graph (lib/graph.mjs): 'auto' = on for JS/TS projects when graphify is installed; false = off
   notes: '',
 };
 export function loadConfig(root) {

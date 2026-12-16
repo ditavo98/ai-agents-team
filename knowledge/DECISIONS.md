@@ -342,3 +342,11 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Source:** "sau khi làm xong thì tự tạo PR để merge vào nhánh chính, nếu có conflict thì hãy ưu tiên code trên nhánh chính, chỉ xử lý conflict trên worktree của task đang làm sửa conflict nhưng vẫn phải đảm bảo feature đó hoạt động đúng" (2026-12-14)
 **Roles:** manager, dev, qa
 **Status:** active
+
+### DEC-G-040 · 2026-12-16 · stack · scope: global
+**Decision:** The code graph (graphify) is used only on JS/TS projects; every other stack, Flutter included, searches the code as before.
+**Why:** Measured 2026-12-16 on the user's repos: of the files importing a hand-written JS/TS symbol the graph finds ~99%; for Dart classes it finds 15-23% of the files using them, so plans would miss files.
+**How to apply:** GRAPH_STACKS in lib/graph.mjs is the only switch; config graph takes "auto" or false. Measure a stack's coverage before adding it. The user installs graphify; the team never does.
+**Source:** "oke chỉ làm graphify cho source js thôi" (2026-12-16)
+**Roles:** manager
+**Status:** active

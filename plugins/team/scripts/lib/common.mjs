@@ -116,6 +116,7 @@ export const DEFAULT_CONFIG = {
     copy: [], // git-ignored local files the build needs (e.g. ".env"), copied into each new worktree, never read
   },
   graph: 'auto', // code graph (lib/graph.mjs): 'auto' = on for JS/TS projects when graphify is installed; false = off
+  report: { category: '', name: '' }, // Daily Report label "(category) [name]" (lib/report.mjs, DEC-G-042); '' = from the stack / the folder name
   notes: '',
 };
 export function loadConfig(root) {

@@ -105,6 +105,8 @@ node "$REPO/plugins/team/scripts/team.mjs" knowledge   # đang đọc từ đâu
 /team:lead status                               # trạng thái run đang chạy
 /team:lead resume                               # tiếp tục run dở của phiên này (resume <run> để nhận run khác)
 /team:lead end                                  # đóng run
+/team:lead report                               # Daily Report hôm nay của mọi project trên máy (hoặc nhắn "report cuối ngày")
+/team:lead report 18/12                         # report của ngày 18/12 gần nhất
 ```
 Luồng chạy:
 1. **Lần đầu trong repo:** manager chạy `init` (tự nhận stack và điền sẵn config), architect soát lại và chỉ đề xuất phần cần sửa, bạn xác nhận.
@@ -151,6 +153,43 @@ Luồng chạy:
   PR đã merge.
 - `git.auto_pr: false`: mỗi lần push cần bạn duyệt (`approve push`). `git.worktree: false` hoặc `start --no-worktree`:
   làm thẳng ở thư mục chính, không commit, như trước đây.
+
+### Báo cáo cuối ngày (Daily Report)
+`/team:lead report` (hoặc nhắn "report cuối ngày", "daily report"; Codex: `/prompts:team-lead report`) gom việc trong
+ngày của **mọi project có `.team/` trên máy**, không chỉ repo đang mở, rồi trả một khối để copy (DEC-G-041):
+```
+Daily Report 21/12:
+- (App) [MyApp] Release new version (Due date 21/12, Done)
+- (Web) [shop] Fix cart total (Due date 21/12, Inprogress)
+```
+- **Mỗi task một dòng**: một run `/team:lead`, hoặc một nhánh gom các commit trong ngày của bạn không thuộc run nào.
+  Run mở từ hôm trước chỉ lên report khi trong ngày có làm tiếp (phase, worker, ship, commit trên nhánh của run…).
+  Run đã huỷ không lên, trừ khi được `resume` lại. "Trong ngày" tính theo giờ máy, từ 00:00 tới 24:00. Due date = ngày của report.
+- **Done / Inprogress** (DEC-G-043): run Done khi đã kết thúc ok và đã mở PR (chưa cần merge); run không có worktree,
+  không có gì để ship, hoặc repo không có remote (ship chỉ commit local) thì chỉ cần kết thúc ok. Run đang chạy, đang
+  chờ, hoặc kết thúc mà chưa có PR (ngoài các trường hợp trên) là Inprogress.
+  Nhánh commit Done khi là nhánh base hoặc đã merge vào base (`<base>` local hoặc `<remote>/<base>`), còn lại Inprogress.
+- **Commit của bạn** = email tác giả trùng `git config user.email` của repo. Commit làm trên nhánh của một run thuộc
+  dòng của run đó và đưa run lên report ngày có commit; commit ship/merge PR của run thì chỉ bị loại khỏi nhóm commit. Commit làm thẳng trên base
+  (đường first-parent của base) vào dòng của base. Commit vào base qua một merge thuộc nhánh đã merge chứa nó; không có
+  nhánh như thế thì cũng vào dòng của base.
+- **Title**: manager đặt title tiếng Anh 2–8 từ ngay lúc `start --title "Add logout button"`, đổi bằng
+  `set title "…"` khi task đổi hướng. Dòng chưa có title (run cũ, nhánh commit) thì manager viết từ task hoặc commit
+  message. Manager không thêm, bỏ, gộp dòng và không sửa nhãn, Due date hay trạng thái: CLI đã tính sẵn.
+- **Nhãn** `(Category) [Name]` (DEC-G-042): category suy từ stack (Flutter, iOS, Android, React Native/Expo/Capacitor/
+  Electron = App; Next/React/Vue/Svelte/Angular/Vite/Express… = Web; còn lại Tool), name = tên thư mục repo. Sửa cho
+  từng project (chạy trong project đó): `team.mjs config --set report.name='"MyApp"'`, `--set report.category='"App"'`.
+- **Danh sách project** nằm ở `~/.ai-agents-team/projects.json`; `init` và `start` tự thêm project của mình. Project đã
+  `init` trước bản 0.10.0 thì quét **một lần**. Danh sách trống thì manager hỏi bạn thư mục chứa repo rồi tự quét.
+  ```bash
+  team.mjs projects scan ~ /Volumes/<ổ>    # tìm thư mục có .team/ (sâu 4 cấp, --depth 1-8; bỏ thư mục ẩn, node_modules, Library)
+  team.mjs projects                        # liệt kê: ok | missing | no .team/
+  team.mjs projects add [<path>] · projects remove <path>
+  team.mjs report --date 18/12             # dữ liệu thô của report (manager gọi lệnh này; dd/MM hoặc dd/MM/yyyy)
+  ```
+  Project mất thư mục (ổ chưa mount, đã xoá) hiện `SKIP` kèm lệnh `projects remove`; repo không phải git hoặc thiếu
+  `user.email` chỉ liệt kê run.
+- Report chỉ đọc: không fetch, không gọi `gh`, không giao việc cho worker, không đụng run đang chạy.
 
 ### Đội trộn nhiều model
 Giao một vai cho agent khác trong `.team/config.json`, ví dụ manager chạy trên Claude còn review do GPT và Gemini làm
@@ -296,6 +335,7 @@ Token duyệt chỉ do manager ghi **sau khi bạn đồng ý**, kèm nguyên v�
   "outward_commands": ["^make deploy"],
   "secret_globs": [],
   "graph": "auto",                     // bản đồ code graphify, chỉ JS/TS; false = tắt
+  "report": { "category": "", "name": "" },   // nhãn Daily Report; "" = tự suy (App/Web/Tool, tên thư mục)
   "workers": { "reviewer": "codex" },  // tuỳ chọn: vai → agent CLI chạy vai đó
   "git": {
     "worktree": true,                  // mỗi run một worktree + nhánh team/<run>; false = làm ở thư mục chính như cũ
@@ -307,11 +347,12 @@ Token duyệt chỉ do manager ghi **sau khi bạn đồng ý**, kèm nguyên v�
 }
 ```
 `.team/runs/`, `.team/state/` và `.team/worktrees/` được thêm vào `.git/info/exclude` (chỉ local, không sửa `.gitignore`).
-State theo máy (session manager, token, đường dẫn knowledge) nằm ở `~/.ai-agents-team/`.
+State theo máy (session manager, token, đường dẫn knowledge, danh sách project `projects.json` của Daily Report) nằm ở
+`~/.ai-agents-team/`.
 
 ## Phát triển
 ```bash
-npm test                 # 89 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install), worktree + ship (conflict, qa kiểm lại, PR qua gh giả lập, nhiều run song song), graph JS/TS (graphify giả lập)
+npm test                 # 124 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install), worktree + ship (conflict, qa kiểm lại, PR qua gh giả lập, nhiều run song song), graph JS/TS (graphify giả lập), Daily Report (project + repo git giả, ngày và múi giờ cố định, projects scan, title)
 npm run lint             # team.mjs lint (ledgers, agents, hooks)
 claude plugin validate plugins/team
 ```
@@ -326,6 +367,8 @@ Cấu trúc thư mục:
 - `scripts/lib/hosts.mjs`: mọi khác biệt giữa các agent (lệnh headless, định dạng hook, file cài đặt).
 - `scripts/lib/stacks.mjs`: mọi khác biệt giữa các stack (nhận diện, config mặc định, hướng dẫn theo vai).
 - `scripts/lib/graph.mjs`: bản đồ code cho JS/TS (gọi graphify đã cài trên máy).
+- `scripts/lib/projects.mjs`: danh sách project dùng đội trên máy (`projects.json`, quét tìm `.team/`).
+- `scripts/lib/report.mjs`: Daily Report (chọn ngày theo giờ máy, gom run + commit của bạn, tính Done/Inprogress, in bản nháp).
 
 ## Giới hạn đã biết
 - Adapter Gemini CLI và Codex viết theo tài liệu của hai CLI này và mới được kiểm bằng CLI giả lập trong test, chưa chạy
@@ -344,3 +387,11 @@ Cấu trúc thư mục:
 - `.team/` phải nằm ở gốc repo git thì mới có worktree.
 - Worktree nằm trong `.team/worktrees/` của repo. Công cụ quét cả cây thư mục chính mà không theo `.gitignore` (vd
   `eslint .` của ESLint 9, jest) có thể thấy code trong đó: thêm `.team/` vào ignore của công cụ nếu gặp.
+- Daily Report không fetch: nhánh "đã merge" hay chưa là theo ref local từ lần fetch cuối. Nhánh không qua run mà được
+  merge bằng squash/rebase trên remote không bao giờ thành ancestor của base, nên vẫn Inprogress cho tới khi bạn xoá nhánh.
+  Vì vậy nhánh merge bằng squash/rebase (trên GitHub, hay `git merge --squash` ở local) ra 2 dòng cho một việc: dòng nhánh
+  vẫn Inprogress, và commit squash trên base (nếu mang email của bạn) thành một dòng Done riêng, cho tới khi bạn xoá nhánh ở local.
+- Daily Report chỉ đếm commit có email trùng `user.email` của repo: commit làm bằng email khác (vd sửa trên web GitHub) bị sót.
+- Run làm thẳng ở thư mục chính (không worktree) mà bạn cũng tự commit: report có thể ra hai dòng cho cùng một việc
+  (dòng run và dòng nhánh), vì không có gì nối hai bên và manager không gộp dòng.
+- Gemini, Codex, agent khác: sau khi cập nhật, chạy lại `install <host>` thì file đã cài mới biết lệnh `report`.

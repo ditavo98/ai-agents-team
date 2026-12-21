@@ -21,6 +21,8 @@ import {
 import { runUsage } from './lib/usage.mjs';
 import { STACKS, detectStack, stackDefaults, stackGuidance, stackLine } from './lib/stacks.mjs';
 import { GRAPH_INSTALL, graphConfigProblem, graphDir, projectGraphDir, hasGraph, graphStatus, updateProjectGraph, graphFor, askGraph, graphGuidance } from './lib/graph.mjs';
+import { projectsFile, isProject, registryProblem, listProjects, registerProject, forgetProject, scanProjects } from './lib/projects.mjs';
+import { reportDay, reportConfigProblem, collectReport, renderReport } from './lib/report.mjs';
 
 // ---------------------------------------------------------------- args
 function parseArgs(argv) {
@@ -232,6 +234,7 @@ function cmdInit({ opt }) {
   const td = teamDir(root);
   if (hasTeam(root) && !opt.force) {
     out(`.team/ already exists in ${root}. Nothing changed. (--force rewrites config.json only)`);
+    if (registerProject(root, 'init')) out(`registered ${root} in ${projectsFile()} (the Daily Report reads every project listed there)`);
     const cfg = loadConfig(root);
     if (!hasGraph(projectGraphDir(root))) initGraph(root, cfg, cfg.stack || detectStack(root)); // e.g. graphify was installed after the first init
     return;
@@ -260,6 +263,7 @@ function cmdInit({ opt }) {
   if (cfg.secret_globs.length) out(`detected secret_globs: ${cfg.secret_globs.join(', ')}`);
   if (cfg.notes) out(`notes: ${cfg.notes}`);
   out(excluded ? 'added .team/runs/, .team/state/ and .team/worktrees/ to .git/info/exclude (local only; .gitignore untouched)' : 'not a git repo: nothing excluded');
+  if (registerProject(root, 'init')) out(`registered ${root} in ${projectsFile()} (the Daily Report reads every project listed there)`);
   initGraph(root, cfg, st);
   out('CONFIRM WITH THE USER before work starts: stack, commands, protected_paths (generated/synced code), approval mode (plan|auto|phase).');
 }
@@ -321,19 +325,66 @@ function cmdConfig({ opt }) {
   if (sp) fail(sp);
   const wp = workersConfigProblem(cfg.workers);
   if (wp) fail(wp);
-  const gp = gitConfigProblem(cfg.git) || graphConfigProblem(cfg.graph);
+  const gp = gitConfigProblem(cfg.git) || graphConfigProblem(cfg.graph) || reportConfigProblem(cfg.report);
   if (gp) fail(gp);
   if (changed.length) { writeJSON(f, cfg); out(`config updated: ${changed.join(', ')}`); }
   out(JSON.stringify(loadConfig(ROOT), null, 2));
 }
 
+// ---------------------------------------------------------------- projects: machine-wide registry (lib/projects.mjs)
+// Every project using the team on this machine, for the Daily Report (DEC-G-041). init/start add theirs; scan finds older ones.
+function cmdProjects({ pos, opt }) {
+  const [sub = 'list', ...args] = pos;
+  const usage = 'Usage: team.mjs projects [list] | add [<path>] | remove <path> | scan <dir…> [--depth 1-8]';
+  const problem = registryProblem();
+  if (sub === 'list') {
+    if (problem) { out(`WARNING: ${problem}`); return; }
+    const list = listProjects();
+    if (!list.length) { out(`no projects registered on this machine (${projectsFile()}). Add existing ones: node "${TEAM_BIN}" projects scan <folder…> [--depth 4]`); return; }
+    out(`${list.length} project(s) in ${projectsFile()}`);
+    for (const p of list) out(`${p.root} · ${!isDir(p.root) ? 'missing' : isProject(p.root) ? 'ok' : 'no .team/'} · via ${p.via || '?'}`);
+    return;
+  }
+  if (!['add', 'remove', 'scan'].includes(sub)) fail(usage);
+  if (problem) fail(problem);
+  if (sub === 'add') {
+    const p = realPath(String(args[0] || ROOT));
+    if (!isProject(p)) fail(`${p} has no .team/config.json. Set the team up there first: node "${TEAM_BIN}" init --root "${p}"`);
+    if (listProjects().some((x) => x.root === p)) { out(`already registered: ${p}`); return; }
+    if (!registerProject(p, 'add')) fail(`could not write ${projectsFile()}`);
+    out(`registered ${p}`);
+    return;
+  }
+  if (sub === 'remove') {
+    if (!args[0]) fail(usage);
+    if (!forgetProject(String(args[0]))) fail(`not registered: ${args[0]}. See: node "${TEAM_BIN}" projects list`);
+    out(`removed ${args[0]} from ${projectsFile()} (its files are untouched)`);
+    return;
+  }
+  if (!args.length) fail(usage);
+  const depth = opt.depth === undefined ? 4 : opt.depth === true ? NaN : Number(opt.depth);
+  if (!Number.isInteger(depth) || depth < 1 || depth > 8) fail('--depth must be a whole number from 1 to 8');
+  for (const d of args) if (!isDir(d)) fail(`not a folder: ${d}`);
+  const r = scanProjects(args, { depth });
+  out(`scan: found ${r.found.length} project(s), ${r.added.length} newly registered in ${projectsFile()}`);
+  for (const p of r.added) out(`+ ${p}`);
+}
+/** Daily Report data of one local day across every registered project, plus the draft the lead completes (lib/report.mjs). */
+function cmdReport({ opt }) {
+  let day;
+  try { day = reportDay(opt.date); } catch (e) { fail(e.message); }
+  out(renderReport(collectReport(listProjects().map((p) => p.root), day, { git }), day, { teamBin: TEAM_BIN }));
+}
+
 // ---------------------------------------------------------------- runs
 function cmdStart({ pos, opt }) {
   requireTeam();
+  if (registerProject(ROOT, 'start')) out(`registered ${ROOT} in ${projectsFile()} (the Daily Report reads every project listed there)`);
   const task = pos.join(' ').trim();
-  if (!task) fail('Usage: team.mjs start "<task in the user\'s words>" [--host claude|gemini|codex|generic]');
+  if (!task) fail('Usage: team.mjs start "<task in the user\'s words>" [--title "<2–8 word English title>"] [--host claude|gemini|codex|generic]');
   const host = opt.host && opt.host !== true ? String(opt.host) : detectHost();
   if (host && !ALL_HOSTS.includes(host)) fail(`--host ${ALL_HOSTS.join('|')}`);
+  const title = opt.title === undefined ? null : runTitle(opt.title);
   // one run per manager session; more tasks in parallel = more sessions, each with its own run and worktree
   const mine = SID ? readJSON(sessionFile(SID)) : null;
   const cur = mine?.root === ROOT ? mine.run : null;
@@ -353,7 +404,7 @@ function cmdStart({ pos, opt }) {
   const cfg = loadConfig(ROOT);
   fs.writeFileSync(path.join(dir, 'TASK.md'), `# Task\n\n${task}\n\n_Started ${nowIso()} · approval mode: ${opt.approval || cfg.approval}_\n`);
   const st = {
-    id, task, created: nowIso(), host: host || null, approval: opt.approval || cfg.approval, plan_approved: false,
+    id, task, title, created: nowIso(), host: host || null, approval: opt.approval || cfg.approval, plan_approved: false,
     phases: {}, agents: {}, next: 'clarify', decisions: [], ended: null, worktree: null,
   };
   // its own worktree + branch, so runs never mix their changes with each other or with the user's (DEC-G-038)
@@ -424,9 +475,24 @@ function cmdPhase({ pos, opt }) {
   saveStatus(ROOT, id, st);
   out(`phase ${name} = ${status}${opt.next && opt.next !== true ? ` · next = ${st.next}` : ''}`);
 }
+/** A run's short English title, shown by the Daily Report (`start --title`, `set title`): one line, 1–80 characters, no secret. */
+function runTitle(v) {
+  const t = v === true ? '' : String(v ?? '').trim();
+  if (!t) fail('title is empty: give a 2–8 word English title, e.g. "Add logout button"');
+  if (/[\r\n]/.test(t)) fail('title must be one line');
+  if (t.length > 80) fail(`title must be 80 characters at most (got ${t.length})`);
+  checkNoSecret({ title: t });
+  return t;
+}
 function cmdSet({ pos, opt }) {
   const { id, st } = requireRun();
   const [key, ...rest] = pos;
+  if (key === 'title') {
+    st.title = runTitle(rest.join(' '));
+    saveStatus(ROOT, id, st);
+    out(`title = ${st.title}`);
+    return;
+  }
   if (key === 'next' && rest.length) {
     st.next = rest.join(' '); st.next_at = nowIso();
     saveStatus(ROOT, id, st);
@@ -440,7 +506,7 @@ function cmdSet({ pos, opt }) {
     out(`size = ${st.size}${st.size_note ? ` (${st.size_note})` : ''}`);
     return;
   }
-  fail('Usage: team.mjs set next "<next step>" | set size S|M|L [--note "<why>"]');
+  fail('Usage: team.mjs set next "<next step>" | set size S|M|L [--note "<why>"] | set title "<2–8 word English title>"');
 }
 function cmdAgent({ pos }) {
   const { id, st } = requireRun();
@@ -1463,7 +1529,7 @@ function cmdPlaybook({ pos, opt }) {
   out(`HOST: ${host}`);
   if (host !== 'claude') {
     out(`You run on ${host}: use the "other hosts" column of the host table below.`);
-    out(`Start runs with: node "${TEAM_BIN}" start "<task>" --host ${host}`);
+    out(`Start runs with: node "${TEAM_BIN}" start "<task>" --host ${host} --title "<2–8 word English title>"`);
     out(`Worker CLIs on this machine: ${clis}`);
     if (!WORKER_HOSTS.includes(host)) out('Your host cannot run workers headless: set config workers.default to an installed CLI above (ask the user which).');
   }
@@ -1624,7 +1690,7 @@ function cmdLint({ opt }) {
       if (sp) problems.push(['error', cfgFile, sp]);
       const wp = workersConfigProblem(raw.workers);
       if (wp) problems.push(['error', cfgFile, wp]);
-      const gp = gitConfigProblem(raw.git) || graphConfigProblem(raw.graph);
+      const gp = gitConfigProblem(raw.git) || graphConfigProblem(raw.graph) || reportConfigProblem(raw.report);
       if (gp) problems.push(['error', cfgFile, gp]);
     }
   }
@@ -1645,9 +1711,15 @@ playbook [--host claude|gemini|codex|generic] [args]   the manager playbook (ent
 init [--force]                           create .team/ in this repo: detects the stack, fills the config from it, builds the code graph (JS/TS)
 detect [--out proposal.json]             which stack this repo is (flutter, js, …) and the config it implies (changes nothing)
 config [--from proposal.json] [--set key=<json>]   show / update .team/config.json
-start "<task>" [--approval plan|auto|phase] [--host h] [--base <branch>] [--no-worktree]
+projects [list] | add [<path>] | remove <path> | scan <dir…> [--depth 1-8]
+                                         projects using the team on this machine (~/.ai-agents-team/projects.json, read by
+                                         the Daily Report); init/start add theirs, scan finds older ones (default depth 4)
+report [--date dd/MM|dd/MM/yyyy]         Daily Report data of one local day (default today) across every registered project:
+                                         runs + your own commits, one line each, and a draft whose titles the lead writes
+start "<task>" [--title t] [--approval plan|auto|phase] [--host h] [--base <branch>] [--no-worktree]
                                          open a run (marks this session as manager) in its own git worktree + branch;
-                                         one run per session, any number of sessions in parallel
+                                         one run per session, any number of sessions in parallel; --title = 2–8 word English
+                                         title the Daily Report shows (change it: set title)
 --run-id <id>                            (any command) the run to act on, when the shell cannot tell its session
 resume [run-id] [--host h] · end [--status done|cancelled]
 ship --message "<commit msg>" [--title t] [--body-file f] [--qa-skipped --quote "<user's words>"]
@@ -1660,7 +1732,7 @@ brief [--if-active] [--hook]             compact state of the active run
 brief-template <role>                    skeleton of a self-contained worker brief
 plan <S1[,S2…]> | --all | --summary     a worker's part of PLAN.md (+ what it depends on) | every subtask | the manager's view
 usage [run-id] [--short]                 tokens per agent of a run, from the Claude Code transcripts
-phase <name> <status> [--note] [--next "<…>"] · set next "<…>" · set size S|M|L [--note]
+phase <name> <status> [--note] [--next "<…>"] · set next "<…>" · set size S|M|L [--note] · set title "<…>"
 agent <key> <agentId>                    manual record (Claude Code hooks record subagents themselves)
 worker <role> --brief-file f [--key k] [--host h] [--bg] [--model m]   run a worker as a headless agent CLI
 wait [key…] [--timeout 480] · workers · kill <key…>|--all               follow / stop workers (wait/kill: CLI only)
@@ -1679,7 +1751,7 @@ onboard --role <role>                    what a worker reads first (CONTRACT + r
 lint                                     check ledgers, agents, hooks, project config`;
 
 const CMDS = {
-  setup: cmdSetup, knowledge: cmdKnowledge, init: cmdInit, detect: cmdDetect, config: cmdConfig, start: cmdStart, resume: cmdResume, end: cmdEnd, brief: cmdBrief,
+  setup: cmdSetup, knowledge: cmdKnowledge, init: cmdInit, detect: cmdDetect, config: cmdConfig, projects: cmdProjects, report: cmdReport, start: cmdStart, resume: cmdResume, end: cmdEnd, brief: cmdBrief,
   'brief-template': cmdBriefTemplate, plan: cmdPlan, usage: cmdUsage, phase: cmdPhase, set: cmdSet, agent: cmdAgent, question: cmdQuestion,
   answer: cmdAnswer, approve: cmdApprove, approvals: cmdApprovals, decide: cmdDecide, decisions: cmdDecisions,
   lesson: cmdLesson, rules: cmdRules, 'design-history': cmdDesignHistory, onboard: cmdOnboard, lint: cmdLint,

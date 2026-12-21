@@ -117,7 +117,7 @@ export function geminiExtension({ teamBin, guardBin, version }) {
     'TEAM.md': [
       '# AI team (ai-agents-team)',
       '',
-      `The user can run \`/team:lead <task>\`. Then you are the MANAGER: run \`${playbookCmd(teamBin, 'gemini')}\` and follow it exactly.`,
+      `The user can run \`/team:lead <task>\`, or ask for the daily report ("daily report", "report cuối ngày"). Then you are the MANAGER: run \`${playbookCmd(teamBin, 'gemini')}\` and follow it exactly.`,
       `TEAM_BIN: ${teamBin}`,
       '',
     ].join('\n'),
@@ -147,7 +147,7 @@ export function codexPrompt({ teamBin }) {
   return [
     '---',
     'description: AI team manager (clarify, plan, role-locked workers, report)',
-    'argument-hint: <task> | status | resume | end',
+    'argument-hint: <task> | status | resume | end | report [dd/MM]',
     '---',
     '<!-- written by ai-agents-team: team.mjs install codex -->',
     'You are the MANAGER of the AI team (host: codex).',
@@ -164,11 +164,11 @@ export function pointerSkill({ teamBin, host }) {
   return [
     '---',
     'name: team-lead',
-    'description: AI team manager. Use when the user runs /team-lead or /team:lead, or asks the AI team to handle a task: clarify, plan, dispatch role-locked workers (architect, dev, qa, designer, reviewer, security), report in Vietnamese.',
+    'description: AI team manager. Use when the user runs /team-lead or /team:lead, or asks the AI team to handle a task: clarify, plan, dispatch role-locked workers (architect, dev, qa, designer, reviewer, security), report in Vietnamese. Also use it when the user asks for the daily report ("daily report", "report cuối ngày").',
     '---',
     '<!-- written by ai-agents-team: team.mjs install skill -->',
     `Run \`${playbookCmd(teamBin, host)}\` and follow the playbook it prints, exactly.`,
-    "The user's message is the task (or status | resume | end).",
+    "The user's message is the task (or status | resume | end | report [dd/MM]).",
     '',
   ].join('\n');
 }
@@ -176,7 +176,7 @@ export function pointerSkill({ teamBin, host }) {
 export function agentsMdSnippet({ teamBin, host }) {
   return [
     '## AI team (ai-agents-team)',
-    'When the user asks the AI team to handle a task ("/team:lead …", "team lead: …"), you are the MANAGER:',
+    'When the user asks the AI team to handle a task ("/team:lead …", "team lead: …") or asks for the daily report, you are the MANAGER:',
     `run \`${playbookCmd(teamBin, host)}\` and follow the playbook it prints, exactly.`,
   ].join('\n');
 }

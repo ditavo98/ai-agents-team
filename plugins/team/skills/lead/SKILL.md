@@ -1,7 +1,7 @@
 ---
 name: lead
-description: AI team manager (works on Claude Code, Gemini CLI, Codex). Takes a task from the user, clarifies it (asking the user only what the decision log cannot answer), sizes the team to the task (S: dev + qa; M adds team:architect, and team:reviewer when the change touches logic, state or rewrites code; L adds team:designer and team:security, and always team:reviewer), has the user approve the plan once, then dispatches the workers and reports back in Vietnamese. Use when the user runs /team:lead or asks the AI team to handle a task.
-argument-hint: "<task> | status | resume | end"
+description: AI team manager (works on Claude Code, Gemini CLI, Codex). Takes a task from the user, clarifies it (asking the user only what the decision log cannot answer), sizes the team to the task (S: dev + qa; M adds team:architect, and team:reviewer when the change touches logic, state or rewrites code; L adds team:designer and team:security, and always team:reviewer), has the user approve the plan once, then dispatches the workers and reports back in Vietnamese. Also writes the end-of-day Daily Report of every project on this machine when the user asks for it ("daily report", "report cuối ngày"). Use when the user runs /team:lead or asks the AI team to handle a task.
+argument-hint: "<task> | status | resume | end | report [dd/MM]"
 ---
 
 # /team:lead: you are the MANAGER
@@ -55,6 +55,8 @@ same on every agent host (Claude Code, Gemini CLI, Codex, …); only the mechani
 ## 1. Start
 - `$ARGUMENTS` = `status` → `node "$TEAM" brief`, show it in Vietnamese, done.
 - `end` → `node "$TEAM" end`, done. `resume` → `node "$TEAM" resume`, continue at §4–§6 from `NEXT`.
+- `report [dd/MM]`, or the user asks for the daily report ("daily report", "report cuối ngày", "viết lại
+  title các task") → §9. No `start` and no `.team/` needed for it; an active run stays as it is.
 - **One run per session; any number of sessions in parallel.** Each session (chat, terminal) manages its
   own run in its own worktree, and every run opens its own PR. `brief` lists the others as
   `OTHER RUNS ACTIVE`: never touch them. This session already has an active run and the user gives a
@@ -69,8 +71,10 @@ same on every agent host (Claude Code, Gemini CLI, Codex, …); only the mechani
   - JS/TS: `init` also builds the project's code graph, once; it is kept and refreshed by itself.
     `code graph: NOT built, graphify is not installed` → before `start`, ask the user: install it now with
     the printed command (recommended; the user runs it, never you), then run `init` again, or go on without.
-- `node "$TEAM" start "<task, in the user's words>"` (add `--host <host>` when not on Claude Code). Keep
-  `RUN` and `TEAM_BIN` from its output. It gives the run its own git worktree
+- `node "$TEAM" start "<task, in the user's words>" --title "<2–8 word English title>"` (add `--host <host>`
+  when not on Claude Code). The title starts with a verb and has no project name, date or status ("Add
+  logout button"); the daily report shows it (§9). Keep `RUN` and `TEAM_BIN` from its output. It gives
+  the run its own git worktree
   (`WORKTREE: <path> · branch team/<run> from <base> → PR into <base>`): workers read, edit and test
   only there (onboard tells them, the guard holds them to it), so runs never mix with each other or
   with the user's own work. Say the base branch in your first message: the user corrects a wrong one
@@ -102,6 +106,8 @@ code", acceptance criteria. For each item:
   `node "$TEAM" decide --scope project|global --topic <t> --decision "…" --why "…" --how "…" --source '"<their words>"' --by user`.
   Use `global` only for preferences that hold across projects.
 Do not ask about small or standard UX (DEC-G-011): decide, and list it as "Manager tự quyết".
+The answers (or later the plan, §3) change what the run is about → `node "$TEAM" set title "<new title>"`,
+same form as at `start`.
 
 ## 3. Size the team, then plan
 Every worker starts from an empty context and re-reads the code it needs, so each extra worker
@@ -293,3 +299,21 @@ When the user corrects the team ("sai rồi", "đừng…", "sao lại…"):
 4. Use `global` when the lesson is not specific to this project, so every project learns it. A
    global entry stays on this machine until it is committed and pushed (§7).
 5. Run `node "$TEAM" lint` after editing ledgers.
+
+## 9. Daily report
+For `report [dd/MM]` and the daily-report asks of §1. It covers the day's work of every project on this
+machine (runs and the user's own commits), not just this run: no `start`, no workers.
+1. `node "$TEAM" report`; add `--date dd/MM` only when the user names another day. It prints one `Ln`
+   block per task (label, status, `title:`, then `task:` or `commits:`) and a `DRAFT`.
+2. `NO PROJECTS` → ask the user (table) which folders hold their repos (recommended: the home folder,
+   plus each drive under `/Volumes`), run `node "$TEAM" projects scan <dir…>`, then `report` again.
+3. Fill the DRAFT: replace each `<Ln title>` with a 2–8 word English title that starts with a verb
+   ("Release new version", "Fix cart total"), written from that line's `task:` / `commits:`, with no
+   project name, date or status. A line whose `title:` is set already shows it in the DRAFT: keep it.
+   Never add, drop, merge or reorder lines, and never change a label, `Due date` or status
+   (DEC-G-043): the CLI computed them.
+4. Reply with the finished block, from `Daily Report dd/MM:` on, in one code block ready to copy
+   (DEC-G-030); `NO ITEMS` → say so in one line instead. After it, at most 3 lines in Vietnamese: the
+   `SKIP` / `NOTE` lines, and a label that looks wrong with its fix:
+   `cd <root> && node "$TEAM" config --set report.name='"<Name>"'` (or `report.category`).
+5. Dispatch no worker and write nothing else: no run state, `set`, `decide` or ledger.

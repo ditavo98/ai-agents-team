@@ -159,26 +159,43 @@ Luồng chạy:
 ngày của **mọi project có `.team/` trên máy**, không chỉ repo đang mở, rồi trả một khối để copy (DEC-G-041):
 ```
 Daily Report 21/12:
-- (App) [MyApp] Release new version (Due date 21/12, Done)
-- (Web) [shop] Fix cart total (Due date 21/12, Inprogress)
+- (App) [MyApp] Release version 2.3 after store review asked for account deletion: add in-app account deletion, update privacy policy, bump build to 2.3.0 (Due date 21/12, Done)
+- (App) [Shop] Fix wrong cart total because discounts were applied twice: apply each discount once, round per line, add tests for mixed carts (Due date 21/12, In Progress)
 ```
 - **Mỗi task một dòng**: một run `/team:lead`, hoặc một nhánh gom các commit trong ngày của bạn không thuộc run nào.
   Run mở từ hôm trước chỉ lên report khi trong ngày có làm tiếp (phase, worker, ship, commit trên nhánh của run…).
   Run đã huỷ không lên, trừ khi được `resume` lại. "Trong ngày" tính theo giờ máy, từ 00:00 tới 24:00. Due date = ngày của report.
-- **Done / Inprogress** (DEC-G-043): run Done khi đã kết thúc ok và đã mở PR (chưa cần merge); run không có worktree,
+- **Done / In Progress** (DEC-G-043, DEC-G-045): run Done khi đã kết thúc ok và đã mở PR (chưa cần merge); run không có worktree,
   không có gì để ship, hoặc repo không có remote (ship chỉ commit local) thì chỉ cần kết thúc ok. Run đang chạy, đang
-  chờ, hoặc kết thúc mà chưa có PR (ngoài các trường hợp trên) là Inprogress.
-  Nhánh commit Done khi là nhánh base hoặc đã merge vào base (`<base>` local hoặc `<remote>/<base>`), còn lại Inprogress.
+  chờ, hoặc kết thúc mà chưa có PR (ngoài các trường hợp trên) là In Progress.
+  Nhánh commit Done khi là nhánh base hoặc đã merge vào base (`<base>` local hoặc `<remote>/<base>`), còn lại In Progress.
+  Riêng worktree dùng chung repo (vd mỗi app một worktree trên nhánh `apps/<tên>` sống lâu, không bao giờ merge vào main):
+  dòng commit của nhánh đang đứng Done khi mọi commit trong ngày của nó đã có trên `<remote>/<nhánh>` (đã push), còn
+  commit nào chỉ ở local thì In Progress. Ngoại lệ: worktree đứng trên trunk (vd main) dùng luật base ở trên (Done kể
+  cả khi chưa push). Project tự đặt `git.base` sang nhánh khác thì luật push không áp: dòng đó In Progress cho tới khi
+  nhánh được merge vào base; nếu base đó là trunk (vd main) thì merge xong commit rời khỏi dòng của app, không thành
+  Done (chỉ còn hiện ở checkout của trunk, nếu checkout đó cũng được đăng ký).
 - **Commit của bạn** = email tác giả trùng `git config user.email` của repo. Commit làm trên nhánh của một run thuộc
   dòng của run đó và đưa run lên report ngày có commit; commit ship/merge PR của run thì chỉ bị loại khỏi nhóm commit. Commit làm thẳng trên base
   (đường first-parent của base) vào dòng của base. Commit vào base qua một merge thuộc nhánh đã merge chứa nó; không có
   nhánh như thế thì cũng vào dòng của base.
-- **Title**: manager đặt title tiếng Anh 2–8 từ ngay lúc `start --title "Add logout button"`, đổi bằng
-  `set title "…"` khi task đổi hướng. Dòng chưa có title (run cũ, nhánh commit) thì manager viết từ task hoặc commit
-  message. Manager không thêm, bỏ, gộp dòng và không sửa nhãn, Due date hay trạng thái: CLI đã tính sẵn.
-- **Nhãn** `(Category) [Name]` (DEC-G-042): category suy từ stack (Flutter, iOS, Android, React Native/Expo/Capacitor/
-  Electron = App; Next/React/Vue/Svelte/Angular/Vite/Express… = Web; còn lại Tool), name = tên thư mục repo. Sửa cho
-  từng project (chạy trong project đó): `team.mjs config --set report.name='"MyApp"'`, `--set report.category='"App"'`.
+- **Title** (DEC-G-044): lúc report, manager viết cho mỗi dòng một câu tiếng Anh (khoảng 15–35 từ) nói đã làm gì, vì
+  sao (nguyên nhân) và các xử lý chính. Nguồn: với run là `task:`, `plan:` (mục "Tóm tắt cho bạn" của PLAN.md), `ship:`;
+  với nhánh commit là subject, body của commit và các file tài liệu (`.md`…) mà commit trong ngày thêm hoặc sửa (đọc
+  bằng `git show`, chỉ đọc). Nguồn không nói nguyên nhân thì bỏ phần đó, không đoán; title không chứa tên project, ngày,
+  trạng thái, ID, đường dẫn, key hay secret. `start --title "Add logout button"` (2–8 từ, đổi bằng `set title "…"`) chỉ
+  là tên ngắn của run, một nguồn để viết title. Manager không thêm, bỏ, gộp dòng và không sửa nhãn, Due date hay trạng
+  thái: CLI đã tính sẵn.
+- **Nhãn** `(Category) [Name]` (DEC-G-044): category mặc định là App. Name là tên app lấy từ file cấu hình của app, nguồn
+  đầu tiên có giá trị: `APP_NAME` trong `mobile-ci/mobile.config.sh`, `appName` của Capacitor (`capacitor.config.*`),
+  `expo.name`/`displayName` trong `app.json`, `CFBundleDisplayName` trong `Info.plist` của iOS, `app_name`/`android:label`
+  của Android, `productName` trong `package.json`; không có thì là tên thư mục repo. Tìm ở gốc repo và ở thư mục app của
+  stack (`stack.dir`). Sửa cho từng project (chạy trong project đó): `team.mjs config --set report.name='"MyApp"'`,
+  `--set report.category='"Tool"'` (repo không phải app, vd tool hay web).
+- **Worktree dùng chung một repo** (thư mục là linked worktree, hoặc một project đăng ký khác dùng chung repo đó; vd mỗi
+  app một worktree trên nhánh `apps/<tên>`): mỗi project chỉ đọc nhánh đang đứng lúc chạy report và nhánh các run của
+  chính nó, bỏ các commit đã có trên trunk (nhánh mà `<remote>/HEAD` trỏ tới, không có thì main/master), nên commit
+  của một app không còn lặp sang dòng của app khác. Worktree đang detached HEAD thì chỉ có run, kèm một `NOTE`.
 - **Danh sách project** nằm ở `~/.ai-agents-team/projects.json`; `init` và `start` tự thêm project của mình. Project đã
   `init` trước bản 0.10.0 thì quét **một lần**. Danh sách trống thì manager hỏi bạn thư mục chứa repo rồi tự quét.
   ```bash
@@ -335,7 +352,7 @@ Token duyệt chỉ do manager ghi **sau khi bạn đồng ý**, kèm nguyên v�
   "outward_commands": ["^make deploy"],
   "secret_globs": [],
   "graph": "auto",                     // bản đồ code graphify, chỉ JS/TS; false = tắt
-  "report": { "category": "", "name": "" },   // nhãn Daily Report; "" = tự suy (App/Web/Tool, tên thư mục)
+  "report": { "category": "", "name": "" },   // nhãn Daily Report; "" = App / tên app trong file cấu hình, không có thì tên thư mục
   "workers": { "reviewer": "codex" },  // tuỳ chọn: vai → agent CLI chạy vai đó
   "git": {
     "worktree": true,                  // mỗi run một worktree + nhánh team/<run>; false = làm ở thư mục chính như cũ
@@ -352,7 +369,7 @@ State theo máy (session manager, token, đường dẫn knowledge, danh sách p
 
 ## Phát triển
 ```bash
-npm test                 # 124 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install), worktree + ship (conflict, qa kiểm lại, PR qua gh giả lập, nhiều run song song), graph JS/TS (graphify giả lập), Daily Report (project + repo git giả, ngày và múi giờ cố định, projects scan, title)
+npm test                 # 138 test: guard G1–G10 (cả các ca Flutter), hook ghi trạng thái worker, plan theo phần, usage, đồng bộ knowledge, nhận diện stack, team.mjs, đa host (hook Gemini, worker qua CLI giả lập, install), worktree + ship (conflict, qa kiểm lại, PR qua gh giả lập, nhiều run song song), graph JS/TS (graphify giả lập), Daily Report (project + repo git giả, ngày và múi giờ cố định, projects scan, title)
 npm run lint             # team.mjs lint (ledgers, agents, hooks)
 claude plugin validate plugins/team
 ```
@@ -368,7 +385,7 @@ Cấu trúc thư mục:
 - `scripts/lib/stacks.mjs`: mọi khác biệt giữa các stack (nhận diện, config mặc định, hướng dẫn theo vai).
 - `scripts/lib/graph.mjs`: bản đồ code cho JS/TS (gọi graphify đã cài trên máy).
 - `scripts/lib/projects.mjs`: danh sách project dùng đội trên máy (`projects.json`, quét tìm `.team/`).
-- `scripts/lib/report.mjs`: Daily Report (chọn ngày theo giờ máy, gom run + commit của bạn, tính Done/Inprogress, in bản nháp).
+- `scripts/lib/report.mjs`: Daily Report (chọn ngày theo giờ máy, gom run + commit của bạn, tính Done/In Progress, nhãn App + tên app, in bản nháp).
 
 ## Giới hạn đã biết
 - Adapter Gemini CLI và Codex viết theo tài liệu của hai CLI này và mới được kiểm bằng CLI giả lập trong test, chưa chạy
@@ -388,9 +405,13 @@ Cấu trúc thư mục:
 - Worktree nằm trong `.team/worktrees/` của repo. Công cụ quét cả cây thư mục chính mà không theo `.gitignore` (vd
   `eslint .` của ESLint 9, jest) có thể thấy code trong đó: thêm `.team/` vào ignore của công cụ nếu gặp.
 - Daily Report không fetch: nhánh "đã merge" hay chưa là theo ref local từ lần fetch cuối. Nhánh không qua run mà được
-  merge bằng squash/rebase trên remote không bao giờ thành ancestor của base, nên vẫn Inprogress cho tới khi bạn xoá nhánh.
+  merge bằng squash/rebase trên remote không bao giờ thành ancestor của base, nên vẫn In Progress cho tới khi bạn xoá nhánh.
   Vì vậy nhánh merge bằng squash/rebase (trên GitHub, hay `git merge --squash` ở local) ra 2 dòng cho một việc: dòng nhánh
-  vẫn Inprogress, và commit squash trên base (nếu mang email của bạn) thành một dòng Done riêng, cho tới khi bạn xoá nhánh ở local.
+  vẫn In Progress, và commit squash trên base (nếu mang email của bạn) thành một dòng Done riêng, cho tới khi bạn xoá nhánh ở local.
+- Worktree dùng chung repo: commit trên nhánh mà không project đăng ký nào đang đứng (vd main ở một worktree chưa đăng
+  ký, nhánh phụ, nhánh của app chưa `init`) không lên report ở đâu cả. Commit cũng có trên trunk (vd làm trên main rồi
+  merge vào `apps/<tên>`) không hiện dưới dòng của app. Nhánh của một app merge vào nhánh của app khác trong cùng ngày
+  thì commit vẫn ra ở cả hai dòng.
 - Daily Report chỉ đếm commit có email trùng `user.email` của repo: commit làm bằng email khác (vd sửa trên web GitHub) bị sót.
 - Run làm thẳng ở thư mục chính (không worktree) mà bạn cũng tự commit: report có thể ra hai dòng cho cùng một việc
   (dòng run và dòng nhánh), vì không có gì nối hai bên và manager không gộp dòng.

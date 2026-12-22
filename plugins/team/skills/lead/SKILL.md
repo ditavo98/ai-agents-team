@@ -304,16 +304,31 @@ When the user corrects the team ("sai rồi", "đừng…", "sao lại…"):
 For `report [dd/MM]` and the daily-report asks of §1. It covers the day's work of every project on this
 machine (runs and the user's own commits), not just this run: no `start`, no workers.
 1. `node "$TEAM" report`; add `--date dd/MM` only when the user names another day. It prints one `Ln`
-   block per task (label, status, `title:`, then `task:` or `commits:`) and a `DRAFT`.
+   block per task and a `DRAFT`. Each block starts with the label and status, then `title:` (a run's
+   short name, `-` if none). A run block adds `task:`, and `plan:` (path of its PLAN.md) and `ship:`
+   (its ship message) when it has them. A branch block adds `commits:` (subjects) and, when there are
+   any, `bodies:` (`<hash> <commit body>`), `docs:` (`<rev>:<path>` of the doc files those commits
+   added or changed) and `repo:` (the repo to read them from).
 2. `NO PROJECTS` → ask the user (table) which folders hold their repos (recommended: the home folder,
    plus each drive under `/Volumes`), run `node "$TEAM" projects scan <dir…>`, then `report` again.
-3. Fill the DRAFT: replace each `<Ln title>` with a 2–8 word English title that starts with a verb
-   ("Release new version", "Fix cart total"), written from that line's `task:` / `commits:`, with no
-   project name, date or status. A line whose `title:` is set already shows it in the DRAFT: keep it.
-   Never add, drop, merge or reorder lines, and never change a label, `Due date` or status
-   (DEC-G-043): the CLI computed them.
+3. Fill the DRAFT: replace every `<Ln title>` with ONE English line (about 15–35 words) saying what was
+   done, why (the cause) and the main fixes: `<Verb> <what> <after/because cause>: <fix>, <fix>, <fix>`
+   (DEC-G-044). Example of a finished line:
+   `- (App) [MyApp] Fix photo upload crash on Android 14 after users reported failed posts: request the new media permission, retry failed uploads, add an error message (Due date 18/12, In Progress)`
+   - Sources. A run line: `title:` (the run's short name), `task:`, `plan:` (read its
+     `## Tóm tắt cho bạn` section) and `ship:`. A branch line: `commits:`, `bodies:`, and each file in
+     `docs:`: `git -C "<repo>" show "<rev>:<path>" | head -60`. Read-only git only: never checkout,
+     fetch or pull.
+   - Write no project name, date, status, ID, path, key or secret: docs can hold IDs, keys or secrets;
+     never copy them into a title. Sources in another language still give an English title. When the
+     sources do not say the cause, leave the cause out; never guess it.
+   - Never add, drop, merge or reorder lines, and never change a label, `Due date` or status
+     (DEC-G-043, DEC-G-045): the CLI computed them.
 4. Reply with the finished block, from `Daily Report dd/MM:` on, in one code block ready to copy
    (DEC-G-030); `NO ITEMS` → say so in one line instead. After it, at most 3 lines in Vietnamese: the
-   `SKIP` / `NOTE` lines, and a label that looks wrong with its fix:
-   `cd <root> && node "$TEAM" config --set report.name='"<Name>"'` (or `report.category`).
+   `SKIP` / `NOTE` lines, and a label that looks wrong with its fix. The category is App unless the
+   project sets one; the name is the app's display name from its config files (mobile-ci `APP_NAME`,
+   Capacitor, Expo, iOS `Info.plist`, Android `app_name`, `package.json` `productName`), else the
+   folder name (DEC-G-044). Fix: `cd <root> && node "$TEAM" config --set report.name='"<Name>"'` (or
+   `report.category`).
 5. Dispatch no worker and write nothing else: no run state, `set`, `decide` or ledger.

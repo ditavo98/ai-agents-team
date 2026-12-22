@@ -1,7 +1,9 @@
 // node --test plugins/team/scripts/test/report.test.mjs
-// Daily Report (DEC-G-041, DEC-G-042, DEC-G-043): the machine-wide project registry, run titles, config `report`, and the
+// Daily Report (DEC-G-041 .. DEC-G-045): the machine-wide project registry, run titles, config `report`, and the
 // report of one fixed local day over fake projects: real git repos in temp folders, commits with fixed dates right
-// around midnight, TZ=Asia/Ho_Chi_Minh (+07:00, no DST), so a UTC date slip shows up. Also the playbook's flag names.
+// around midnight, TZ=Asia/Ho_Chi_Minh (+07:00, no DST), so a UTC date slip shows up. Labels are (App) [<app name>] and the
+// status is Done or In Progress; worktrees that share one repository (git worktree add, a bare remote for pushed vs not
+// pushed) read only their own branch. Also the playbook's flag names and the field names the docs promise.
 // Nothing here reads or writes a real repo or the real ~/.ai-agents-team (TEAM_TEST_HOME, temp dirs, no global git config).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,6 +23,8 @@ const TEAM = path.join(SCRIPTS, 'team.mjs');
 const SKILL = path.resolve(SCRIPTS, '..', 'skills', 'lead', 'SKILL.md');
 const REAL_KNOWLEDGE = path.resolve(SCRIPTS, '..', '..', '..', 'knowledge');
 const PKG = path.resolve(SCRIPTS, '..', '..', '..', 'package.json');
+const README = path.resolve(SCRIPTS, '..', '..', '..', 'README.md');
+const REPORT_SRC = path.join(SCRIPTS, 'lib', 'report.mjs');
 const ME = 'me@example.com';
 
 const BASE_ENV = (() => {
@@ -76,6 +80,22 @@ function commit(dir, date, subject, email = ME) {
   g(dir, ['add', '--', f], date, email);
   g(dir, ['commit', '-q', '-m', subject], date, email);
 }
+/**
+ * A commit with a body, files written, files removed (`rm`) and files renamed (`mv`); with none of them it is an empty
+ * commit. Message = subject, then the body as its own paragraph.
+ */
+function commitFiles(dir, date, subject, { body = '', files = {}, rm = [], mv = [] } = {}) {
+  for (const [f, c] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true });
+    fs.writeFileSync(path.join(dir, f), c);
+    g(dir, ['add', '--', f], date);
+  }
+  for (const f of rm) g(dir, ['rm', '-q', '--', f], date);
+  for (const [from, to] of mv) { fs.mkdirSync(path.dirname(path.join(dir, to)), { recursive: true }); g(dir, ['mv', from, to], date); }
+  g(dir, ['commit', '-q', '--allow-empty', '-m', subject, ...(body ? ['-m', body] : [])], date);
+}
+/** The abbreviated hash the report prints (%h) of a ref. */
+const shortHash = (dir, ref = 'HEAD') => g(dir, ['log', '-1', '--format=%h', ref]);
 /** Today's date in the report's time zone, as dd/MM/yyyy. */
 const todayDmy = () => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Ho_Chi_Minh', day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date());
 /** Split a report into its header fields and the rest; the header's time zone name is ICU's (Ho_Chi_Minh or Saigon). */
@@ -212,34 +232,109 @@ test('reportDay: a wrong or non-existent date throws', () => {
 });
 
 // ---------------------------------------------------------------- unit: labels and config
-test('projectLabel: config wins, else the stack (App / Web / Tool), name = folder', () => {
-  const proj = (name, files = {}) => {
-    const d = path.join(BASE, `lbl-${name}`); fs.mkdirSync(d, { recursive: true });
-    for (const [f, c] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), c); }
-    return d;
-  };
+let LBL = 0;
+/** A fake project folder (unique name) holding the given files (relative path → content). */
+function labelProj(files = {}) {
+  const d = path.join(BASE, `lbl-${++LBL}`); fs.mkdirSync(d, { recursive: true });
+  for (const [f, c] of Object.entries(files)) { fs.mkdirSync(path.dirname(path.join(d, f)), { recursive: true }); fs.writeFileSync(path.join(d, f), c); }
+  return d;
+}
+const plist = (name) => `<?xml version="1.0"?>\n<plist version="1.0"><dict>\n<key>CFBundleName</key><string>raw</string>\n<key>CFBundleDisplayName</key>\n  <string>${name}</string>\n</dict></plist>\n`;
+const strings = (name) => `<resources>\n  <string name="other">x</string>\n  <string name="app_name">${name}</string>\n</resources>\n`;
+const manifest = (label) => `<manifest><application android:label="${label}" android:icon="@mipmap/ic"></application></manifest>\n`;
+const nameOf = (files, cfg = {}) => { const d = labelProj(files); const l = projectLabel(d, cfg); return { ...l, dir: d }; };
+
+test('projectLabel: the category is App for every stack; only report.category changes it (DEC-G-044)', () => {
   const pkg = (...deps) => ({ 'package.json': JSON.stringify({ dependencies: Object.fromEntries(deps.map((x) => [x, '1'])) }) });
-  const label = (d, cfg = {}) => projectLabel(d, cfg);
-  const flutter = proj('flutter', { 'pubspec.yaml': 'name: x\ndependencies:\n  flutter:\n    sdk: flutter\n' });
-  assert.deepEqual(label(flutter), { category: 'App', name: 'lbl-flutter' });
-  for (const fw of ['react-native', 'expo', '@capacitor/core', 'electron']) assert.equal(label(proj(`app-${fw.replace(/\W/g, '')}`, pkg(fw))).category, 'App', fw);
-  for (const fw of ['next', 'nuxt', '@sveltejs/kit', 'react', 'vue', 'svelte', '@angular/core', 'vite', 'express', '@nestjs/core']) assert.equal(label(proj(`web-${fw.replace(/\W/g, '')}`, pkg(fw))).category, 'Web', fw);
-  assert.equal(label(proj('react-native-wins', pkg('react', 'react-native'))).category, 'App'); // App before Web
-  assert.equal(label(proj('plain-js', pkg('lodash'))).category, 'Tool');
-  assert.equal(label(proj('py', { 'requirements.txt': 'x' })).category, 'Tool');
-  assert.equal(label(proj('rust', { 'Cargo.toml': '[package]' })).category, 'Tool');
-  assert.equal(label(proj('empty')).category, 'Tool');
-  assert.equal(label(proj('gradle', { 'settings.gradle': '' })).category, 'App');
-  assert.equal(label(proj('gradlekts', { 'settings.gradle.kts': '' })).category, 'App');
-  assert.equal(label(proj('xcode', { 'Foo.xcodeproj/project.pbxproj': '' })).category, 'App');
-  assert.equal(label(proj('xcw', { 'Foo.xcworkspace/contents.xcworkspacedata': '' })).category, 'App');
-  const react = proj('cfg-stack-js', pkg('react'));
-  assert.equal(label(react, { stack: { name: 'js', dir: '' } }).category, 'Web'); // config "stack": "js" has no frameworks: detected
-  assert.equal(label(react, { stack: { name: 'js', frameworks: ['next'] } }).category, 'Web');
-  assert.equal(label(react, { stack: { name: 'python', dir: '' } }).category, 'Tool'); // the config's stack wins over the files
-  assert.deepEqual(label(react, { report: { category: ' Mobile ', name: ' Shop ' } }), { category: 'Mobile', name: 'Shop' });
-  assert.deepEqual(label(react, { report: { category: '', name: 'Shop' } }), { category: 'Web', name: 'Shop' });
-  assert.deepEqual(label(react, { report: { category: 'Tool', name: '' } }), { category: 'Tool', name: 'lbl-cfg-stack-js' });
+  const cases = {
+    flutter: { 'pubspec.yaml': 'name: x\ndependencies:\n  flutter:\n    sdk: flutter\n' }, rn: pkg('react-native'), web: pkg('react'), next: pkg('next'),
+    plainJs: pkg('lodash'), python: { 'requirements.txt': 'x' }, rust: { 'Cargo.toml': '[package]' }, empty: {}, gradle: { 'settings.gradle': '' },
+  };
+  for (const [k, files] of Object.entries(cases)) assert.equal(projectLabel(labelProj(files), {}).category, 'App', k);
+  const react = labelProj(pkg('react'));
+  for (const stack of [{ name: 'js', dir: '' }, { name: 'python', dir: '' }, { name: 'other', dir: '' }]) assert.equal(projectLabel(react, { stack }).category, 'App', stack.name);
+  assert.equal(projectLabel(react).category, 'App'); // no config at all
+  assert.equal(projectLabel(react, null).category, 'App');
+  assert.deepEqual(projectLabel(react, { report: { category: ' Mobile ', name: ' Shop ' } }), { category: 'Mobile', name: 'Shop' }); // trimmed
+  assert.deepEqual(projectLabel(react, { report: { category: '', name: 'Shop' } }), { category: 'App', name: 'Shop' });
+  assert.equal(projectLabel(react, { report: { category: 'Tool', name: '' } }).category, 'Tool');
+  assert.equal(projectLabel(react, { report: { category: '   ', name: '' } }).category, 'App'); // blank = unset
+});
+test('projectLabel: the name is the app display name, one case per source (DEC-G-044)', () => {
+  const sh = (line) => ({ 'mobile-ci/mobile.config.sh': `#!/usr/bin/env bash\n${line}\nBUNDLE=com.example\n` });
+  // a. mobile-ci/mobile.config.sh APP_NAME
+  assert.equal(nameOf(sh('APP_NAME="${APP_NAME:-MyApp}"')).name, 'MyApp');
+  assert.equal(nameOf(sh('APP_NAME="Demo Shop"')).name, 'Demo Shop');
+  assert.equal(nameOf(sh('export APP_NAME="${APP_NAME:-Notes Pro}"  # shown in the store')).name, 'Notes Pro');
+  assert.equal(nameOf(sh('  APP_NAME=\'${APP_NAME-Single}\'')).name, 'Single'); // indented, single quotes, ${X-default}
+  assert.equal(nameOf(sh('APP_NAME="${APP_NAME:=Assigned}"')).name, 'Assigned');
+  assert.equal(nameOf(sh('APP_NAME=Bare # comment')).name, 'Bare'); // unquoted: up to the first space
+  assert.equal(nameOf(sh('# APP_NAME="Commented"\nAPP_NAME="Real"')).name, 'Real'); // a comment is not an assignment
+  assert.equal(nameOf(sh('APP_NAME="First"\nAPP_NAME="Second"')).name, 'First'); // the first assignment
+  // b. Capacitor
+  assert.equal(nameOf({ 'capacitor.config.json': JSON.stringify({ appId: 'a.b', appName: 'Cap Json' }) }).name, 'Cap Json');
+  assert.equal(nameOf({ 'capacitor.config.ts': "const config: CapacitorConfig = {\n  appId: 'a.b',\n  appName: 'Cap TS',\n  webDir: 'dist',\n};\nexport default config;\n" }).name, 'Cap TS');
+  assert.equal(nameOf({ 'capacitor.config.js': 'module.exports = { appName: "Cap JS" };\n' }).name, 'Cap JS');
+  assert.equal(nameOf({ 'capacitor.config.ts': 'export default { appName: `Cap Tick` };\n' }).name, 'Cap Tick');
+  // c. app.json: expo.name, else displayName
+  assert.equal(nameOf({ 'app.json': JSON.stringify({ expo: { name: 'Expo App', slug: 'x' }, displayName: 'RN Name' }) }).name, 'Expo App');
+  assert.equal(nameOf({ 'app.json': JSON.stringify({ name: 'rn_slug', displayName: 'RN Name' }) }).name, 'RN Name');
+  assert.equal(nameOf({ 'app.json': JSON.stringify({ expo: { slug: 'x' }, displayName: 'RN Fallback' }) }).name, 'RN Fallback');
+  // d. iOS Info.plist: Runner first, then the other targets by name
+  assert.equal(nameOf({ 'ios/Runner/Info.plist': plist('Runner App') }).name, 'Runner App');
+  assert.equal(nameOf({ 'ios/Runner/Info.plist': plist('Tom &amp; Jerry') }).name, 'Tom & Jerry'); // entities decoded
+  assert.equal(nameOf({ 'ios/Runner/Info.plist': plist('Runner App'), 'ios/Alpha/Info.plist': plist('Alpha App') }).name, 'Runner App');
+  assert.equal(nameOf({ 'ios/Zed/Info.plist': plist('Zed App'), 'ios/Beta/Info.plist': plist('Beta App') }).name, 'Beta App'); // by name
+  // e. Android: strings.xml app_name, in android/app first then app/; then android:label (real text only)
+  assert.equal(nameOf({ 'android/app/src/main/res/values/strings.xml': strings('Droid') }).name, 'Droid');
+  assert.equal(nameOf({ 'app/src/main/res/values/strings.xml': strings('Droid Native') }).name, 'Droid Native');
+  assert.equal(nameOf({ 'android/app/src/main/res/values/strings.xml': strings('Flutter Side'), 'app/src/main/res/values/strings.xml': strings('Native Side') }).name, 'Flutter Side');
+  assert.equal(nameOf({ 'android/app/src/main/AndroidManifest.xml': manifest('Manifest Label') }).name, 'Manifest Label');
+  assert.equal(nameOf({ 'android/app/src/main/res/values/strings.xml': strings('From Strings'), 'android/app/src/main/AndroidManifest.xml': manifest('From Manifest') }).name, 'From Strings');
+  // f. package.json productName
+  assert.equal(nameOf({ 'package.json': JSON.stringify({ name: 'pkg-name', productName: 'Product Name' }) }).name, 'Product Name');
+});
+test('projectLabel: sources are tried in order a → f; stack.dir (the app folder) is read too; report.name always wins', () => {
+  const all = {
+    'mobile-ci/mobile.config.sh': 'APP_NAME="A Config"\n', 'capacitor.config.json': '{"appName":"B Capacitor"}', 'app.json': '{"expo":{"name":"C Expo"}}',
+    'ios/Runner/Info.plist': plist('D Plist'), 'android/app/src/main/res/values/strings.xml': strings('E Strings'), 'package.json': '{"productName":"F Product"}',
+  };
+  const d = labelProj(all);
+  const order = ['mobile-ci/mobile.config.sh', 'capacitor.config.json', 'app.json', 'ios/Runner/Info.plist', 'android/app/src/main/res/values/strings.xml', 'package.json'];
+  const names = ['A Config', 'B Capacitor', 'C Expo', 'D Plist', 'E Strings', 'F Product'];
+  order.forEach((f, i) => { assert.equal(projectLabel(d, {}).name, names[i], `before removing ${f}`); fs.rmSync(path.join(d, f)); });
+  assert.equal(projectLabel(d, {}).name, path.basename(d)); // nothing left: the folder name
+  // stack.dir: the app lives in a sub folder (Flutter-style layouts)
+  const sub = labelProj({ 'app/mobile-ci/mobile.config.sh': 'APP_NAME="Sub Config"\n', 'package.json': '{"productName":"Root Product"}' });
+  assert.equal(projectLabel(sub, { stack: { name: 'other', dir: 'app' } }).name, 'Sub Config'); // source order beats folder order
+  assert.equal(projectLabel(sub, { stack: { name: 'other', dir: '' } }).name, 'Root Product'); // no dir: only the root
+  const sub2 = labelProj({ 'app/package.json': '{"productName":"Sub Product"}' });
+  assert.equal(projectLabel(sub2, { stack: { name: 'js', dir: 'app' } }).name, 'Sub Product');
+  const both = labelProj({ 'mobile-ci/mobile.config.sh': 'APP_NAME="Root Wins"\n', 'app/mobile-ci/mobile.config.sh': 'APP_NAME="Sub Loses"\n' });
+  assert.equal(projectLabel(both, { stack: { name: 'other', dir: 'app' } }).name, 'Root Wins'); // same source: the root first
+  assert.equal(projectLabel(d, { report: { name: ' Chosen ' } }).name, 'Chosen');
+  assert.equal(projectLabel(labelProj(all), { report: { name: 'Chosen' } }).name, 'Chosen'); // config beats every file
+  assert.equal(projectLabel(labelProj(all), { report: { name: '' } }).name, 'A Config'); // blank = unset
+});
+test('projectLabel: a name that is not a real display name is skipped: unexpanded variable, @string reference, too long, several lines', () => {
+  // each bad value falls through to the next source (here package.json productName), or to the folder name
+  const next = { 'package.json': '{"productName":"Next Source"}' };
+  assert.equal(nameOf({ ...next, 'mobile-ci/mobile.config.sh': 'APP_NAME="$NAME"\n' }).name, 'Next Source'); // a shell variable
+  assert.equal(nameOf({ ...next, 'mobile-ci/mobile.config.sh': 'APP_NAME="${APP_NAME:-$OTHER}"\n' }).name, 'Next Source');
+  assert.equal(nameOf({ ...next, 'ios/Runner/Info.plist': plist('$(PRODUCT_NAME)') }).name, 'Next Source'); // an Xcode build setting
+  assert.equal(nameOf({ ...next, 'android/app/src/main/AndroidManifest.xml': manifest('@string/app_name') }).name, 'Next Source'); // a resource reference
+  assert.equal(nameOf({ ...next, 'android/app/src/main/res/values/strings.xml': strings('@string/other') }).name, 'Next Source');
+  assert.equal(nameOf({ ...next, 'capacitor.config.json': JSON.stringify({ appName: 'x'.repeat(41) }) }).name, 'Next Source'); // > 40 characters
+  assert.equal(nameOf({ ...next, 'android/app/src/main/res/values/strings.xml': strings('Line one\nline two') }).name, 'Next Source'); // not one line
+  assert.equal(nameOf({ ...next, 'capacitor.config.json': JSON.stringify({ appName: '   ' }) }).name, 'Next Source'); // blank
+  assert.equal(nameOf({ 'capacitor.config.json': JSON.stringify({ appName: 'x'.repeat(40) }) }).name, 'x'.repeat(40)); // 40 is fine
+  // a strings.xml with no usable name falls through to the manifest label
+  assert.equal(nameOf({ 'android/app/src/main/res/values/strings.xml': strings('@string/other'), 'android/app/src/main/AndroidManifest.xml': manifest('Label B') }).name, 'Label B');
+  // Info.plist: an unusable Runner name lets the next iOS target answer
+  assert.equal(nameOf({ 'ios/Runner/Info.plist': plist('$(PRODUCT_NAME)'), 'ios/Zed/Info.plist': plist('Zed Target') }).name, 'Zed Target');
+  // no source at all, or unreadable ones: the folder name, still App
+  const lonely = nameOf({ 'README.md': 'x', 'package.json': '{ not json', 'app.json': '[]' });
+  assert.deepEqual([lonely.category, lonely.name], ['App', path.basename(lonely.dir)]);
 });
 test('reportConfigProblem: strings, one line, at most 40 characters', () => {
   for (const good of [undefined, null, {}, { category: '', name: '' }, { category: 'App', name: 'CurtainOn' }, { name: 'x'.repeat(40) }]) assert.equal(reportConfigProblem(good), null, JSON.stringify(good));
@@ -260,42 +355,95 @@ test('renderReport prints the documented lines for a hand-written result', () =>
     projects: 4,
     items: [
       { kind: 'run', category: 'App', name: 'CurtainOn', root: '/x/a', status: 'Done', title: 'Release new version', start: 1, run: '20261218-0900-x', task: 't', pr: 'https://github.com/o/r/pull/9' },
-      { kind: 'branch', category: 'Web', name: 'shop', root: '/x/b', status: 'Inprogress', title: null, start: 2, branch: 'feature/cart', base: 'main', merged: false, commits: ['fix cart total', 'add coupon field'] },
-      { kind: 'branch', category: 'Web', name: 'shop', root: '/x/b', status: 'Done', title: null, start: 3, branch: 'feature/done', base: 'main', merged: true, commits: Array.from({ length: 10 }, (_, i) => `c${i}`) },
-      { kind: 'branch', category: 'Web', name: 'shop', root: '/x/b', status: 'Done', title: null, start: 4, branch: 'main', base: 'main', merged: true, commits: ['one'] },
-      { kind: 'run', category: 'Tool', name: 'tool', root: '/x/d', status: 'Inprogress', title: null, start: 5, run: 'r-2', task: longTask, pr: null },
+      { kind: 'branch', category: 'App', name: 'shop', root: '/x/b', status: 'In Progress', title: null, start: 2, branch: 'feature/cart', base: 'main', merged: false, commits: ['fix cart total', 'add coupon field'] },
+      { kind: 'branch', category: 'App', name: 'shop', root: '/x/b', status: 'Done', title: null, start: 3, branch: 'feature/done', base: 'main', merged: true, commits: Array.from({ length: 10 }, (_, i) => `c${i}`) },
+      { kind: 'branch', category: 'App', name: 'shop', root: '/x/b', status: 'Done', title: null, start: 4, branch: 'main', base: 'main', merged: true, commits: ['one'] },
+      { kind: 'run', category: 'Tool', name: 'tool', root: '/x/d', status: 'In Progress', title: null, start: 5, run: 'r-2', task: longTask, pr: null },
     ],
     skipped: [{ root: '/x/c', why: 'folder not found' }],
     notes: [{ root: '/x/b', note: 'not a git repository: only /team:lead runs are listed' }],
   };
   const out = renderReport(result, day, { teamBin: '/opt/team.mjs' }).split('\n');
-  assert.deepEqual(out.slice(0, 13), [
+  assert.deepEqual(out, [
     `REPORT DATA 18/12/2026 · local day 2026-12-18 (${tz}) · projects 4 · skipped 1`,
     'SKIP /x/c: folder not found · forget it: node "/opt/team.mjs" projects remove "/x/c"',
     'NOTE /x/b: not a git repository: only /team:lead runs are listed',
     'L1 (App) [CurtainOn] Done · run 20261218-0900-x · PR https://github.com/o/r/pull/9',
     '   title: Release new version',
-    'L2 (Web) [shop] Inprogress · branch feature/cart · 2 commit(s) · not merged into main',
+    '   task: t', // a run always has its task line, with or without a title
+    'L2 (App) [shop] In Progress · branch feature/cart · 2 commit(s) · not merged into main',
     '   title: -',
     '   commits: fix cart total | add coupon field',
-    'L3 (Web) [shop] Done · branch feature/done · 10 commit(s) · merged into main',
+    'L3 (App) [shop] Done · branch feature/done · 10 commit(s) · merged into main',
     '   title: -',
     '   commits: c0 | c1 | c2 | c3 | c4 | c5 | c6 | c7', // at most 8 subjects
-    'L4 (Web) [shop] Done · branch main · 1 commit(s) · base branch',
+    'L4 (App) [shop] Done · branch main · 1 commit(s) · base branch',
     '   title: -',
-  ]);
-  assert.equal(out[13], '   commits: one');
-  assert.equal(out[14], 'L5 (Tool) [tool] Inprogress · run r-2');
-  assert.equal(out[15], '   title: -');
-  assert.equal(out[16], `   task: ${'a'.repeat(250)} ${'b'.repeat(48)}…`); // newline → space, 300 characters at most (the last one is the ellipsis)
-  assert.equal(out[16].length, '   task: '.length + 300);
-  assert.deepEqual(out.slice(17), [
+    '   commits: one',
+    'L5 (Tool) [tool] In Progress · run r-2',
+    '   title: -',
+    `   task: ${'a'.repeat(250)} ${'b'.repeat(48)}…`, // newline → space, 300 characters at most (the last one is the ellipsis)
     ...DRAFT, 'Daily Report 18/12:',
-    '- (App) [CurtainOn] Release new version (Due date 18/12, Done)',
-    '- (Web) [shop] <L2 title> (Due date 18/12, Inprogress)',
-    '- (Web) [shop] <L3 title> (Due date 18/12, Done)',
-    '- (Web) [shop] <L4 title> (Due date 18/12, Done)',
-    '- (Tool) [tool] <L5 title> (Due date 18/12, Inprogress)',
+    // every line is a placeholder, also the one of a run that already has a title (the lead writes them all)
+    '- (App) [CurtainOn] <L1 title> (Due date 18/12, Done)',
+    '- (App) [shop] <L2 title> (Due date 18/12, In Progress)',
+    '- (App) [shop] <L3 title> (Due date 18/12, Done)',
+    '- (App) [shop] <L4 title> (Due date 18/12, Done)',
+    '- (Tool) [tool] <L5 title> (Due date 18/12, In Progress)',
+  ]);
+  assert.equal(out[17].length, '   task: '.length + 300);
+});
+test('renderReport: plan:, ship:, bodies:, docs:, repo: and the push state, line by line', () => {
+  const day = reportDay('21/12/2026');
+  const items = [
+    { kind: 'run', category: 'App', name: 'MyApp', root: '/r/k', status: 'In Progress', title: 'Short name', start: 1, run: 'r1', task: 'Task text', pr: null, plan: '/r/k/.team/runs/r1/PLAN.md', ship: 'v1.0: ship message' },
+    { kind: 'run', category: 'App', name: 'MyApp', root: '/r/k', status: 'Done', title: null, start: 2, run: 'r2', task: 'Only a task', pr: 'https://github.com/o/r/pull/2', plan: null, ship: null },
+    { kind: 'branch', category: 'App', name: 'MyApp', root: '/r/k', status: 'Done', title: null, start: 3, branch: 'apps/myapp', base: 'apps/myapp', merged: true, pushed: true, upstream: 'origin/apps/myapp',
+      commits: ['Update terms', 'Create filter task'], bodies: [{ h: 'abc1234', text: 'Cause one. Fix one.' }, { h: 'def5678', text: 'Second body' }],
+      docs: [{ h: '1234abc', path: 'docs/terms_task.md' }, { h: '5678def', path: 'docs/filter_task.md' }] },
+    { kind: 'branch', category: 'App', name: 'MyApp', root: '/r/k', status: 'In Progress', title: null, start: 4, branch: 'apps/myapp', base: 'apps/myapp', merged: true, pushed: false, upstream: 'origin/apps/myapp',
+      commits: ['Local only'], bodies: [], docs: [] },
+    { kind: 'branch', category: 'App', name: 'MyApp', root: '/r/k', status: 'Done', title: null, start: 5, branch: 'feature/many', base: 'main', merged: true,
+      commits: ['m'], bodies: Array.from({ length: 10 }, (_, i) => ({ h: `b${i}`, text: `body ${i}` })), docs: Array.from({ length: 10 }, (_, i) => ({ h: `d${i}`, path: `docs/f${i}.md` })) },
+    { kind: 'branch', category: 'App', name: 'MyApp', root: '/r/k', status: 'Done', title: null, start: 6, branch: 'feature/docs-only', base: 'main', merged: true, commits: ['d'], docs: [{ h: 'f00', path: 'a.md' }] },
+    { kind: 'branch', category: 'App', name: 'MyApp', root: '/r/k', status: 'Done', title: null, start: 7, branch: 'feature/bodies-only', base: 'main', merged: true, commits: ['b'], bodies: [{ h: 'f01', text: 'only a body' }] },
+    { kind: 'branch', category: 'App', name: 'MyApp', root: '/r/k', status: 'Done', title: null, start: 8, branch: 'feature/none', base: 'main', merged: true, commits: ['n'] }, // fields missing altogether
+  ];
+  const out = renderReport({ projects: 1, items, skipped: [], notes: [] }, day, { teamBin: '/opt/team.mjs' }).split('\n').slice(1);
+  assert.deepEqual(out.slice(0, out.indexOf(DRAFT[0])), [
+    'L1 (App) [MyApp] In Progress · run r1',
+    '   title: Short name',
+    '   task: Task text',
+    '   plan: /r/k/.team/runs/r1/PLAN.md',
+    '   ship: v1.0: ship message',
+    'L2 (App) [MyApp] Done · run r2 · PR https://github.com/o/r/pull/2', // no plan, no ship: only title and task
+    '   title: -',
+    '   task: Only a task',
+    'L3 (App) [MyApp] Done · branch apps/myapp · 2 commit(s) · base branch · pushed to origin/apps/myapp',
+    '   title: -',
+    '   commits: Update terms | Create filter task',
+    '   bodies: abc1234 Cause one. Fix one. | def5678 Second body',
+    '   docs: 1234abc:docs/terms_task.md | 5678def:docs/filter_task.md',
+    '   repo: /r/k',
+    'L4 (App) [MyApp] In Progress · branch apps/myapp · 1 commit(s) · base branch · not pushed to origin/apps/myapp',
+    '   title: -',
+    '   commits: Local only', // empty bodies and docs: no such line, and no repo line
+    'L5 (App) [MyApp] Done · branch feature/many · 1 commit(s) · merged into main',
+    '   title: -',
+    '   commits: m',
+    `   bodies: ${Array.from({ length: 8 }, (_, i) => `b${i} body ${i}`).join(' | ')}`, // at most 8 of each
+    `   docs: ${Array.from({ length: 8 }, (_, i) => `d${i}:docs/f${i}.md`).join(' | ')}`,
+    '   repo: /r/k',
+    'L6 (App) [MyApp] Done · branch feature/docs-only · 1 commit(s) · merged into main',
+    '   title: -', '   commits: d', '   docs: f00:a.md', '   repo: /r/k',
+    'L7 (App) [MyApp] Done · branch feature/bodies-only · 1 commit(s) · merged into main',
+    '   title: -', '   commits: b', '   bodies: f01 only a body', '   repo: /r/k',
+    'L8 (App) [MyApp] Done · branch feature/none · 1 commit(s) · merged into main',
+    '   title: -', '   commits: n',
+  ]);
+  assert.deepEqual(out.slice(out.indexOf(DRAFT[0])), [
+    ...DRAFT, 'Daily Report 21/12:',
+    ...items.map((it, i) => `- (App) [MyApp] <L${i + 1} title> (Due date 21/12, ${it.status})`),
   ]);
 });
 test('renderReport: NO PROJECTS and NO ITEMS', () => {
@@ -324,7 +472,7 @@ test('collectReport: a run is listed when any of its activity marks is inside th
   for (const [id, patch] of Object.entries(outside)) mk1(id, patch);
   const r = collectReport([P], reportDay('18/12/2026'), { git: noGit });
   assert.deepEqual(r.items.map((i) => i.run).sort(), [...Object.keys(inside), 'in-w-started', 'in-w-ended', 'in-w-resumed'].sort());
-  assert.ok(r.items.every((i) => i.kind === 'run' && i.status === 'Inprogress' || i.run === 'in-ended'));
+  assert.ok(r.items.every((i) => i.kind === 'run' && i.status === 'In Progress' || i.run === 'in-ended'));
   assert.equal(r.items.find((i) => i.run === 'in-ended').status, 'Done'); // ended in the day, no worktree → nothing to ship
   assert.equal(r.items.find((i) => i.run === 'in-edge-start').start, Date.parse('2026-12-17T17:00:00Z'));
   assert.deepEqual(r.skipped, []);
@@ -380,11 +528,22 @@ test('collectReport reads git through the runner only: read-only commands, cwd =
   const logs = calls.filter((c) => c.args[0] === 'log');
   assert.ok(logs.length >= 4);
   assert.ok(logs.some((c) => c.args.includes('--first-parent')), 'the run-ownership log is first-parent');
-  for (const c of logs.filter((x) => !x.args.includes('--first-parent'))) assert.ok(c.args.includes('--since=2026-12-18T00:00:00+07:00'), `--since carries the local offset, not Z: ${c.args.join(' ')}`);
+  // the bodies/docs log names its commits (--no-walk), so it has no --since; every other non-first-parent log does
+  const walkless = logs.filter((x) => x.args.some((a) => a.startsWith('--no-walk')));
+  for (const c of logs.filter((x) => !x.args.includes('--first-parent') && !walkless.includes(x))) assert.ok(c.args.includes('--since=2026-12-18T00:00:00+07:00'), `--since carries the local offset, not Z: ${c.args.join(' ')}`);
   const branchLog = logs.find((c) => c.args.includes('--no-merges') && c.args.includes('refs/heads/main'));
   assert.deepEqual(branchLog.args.slice(-2), ['--', '.']);
   assert.ok(branchLog.args.includes('--format=%H%x1f%ae%x1f%aI%x1f%s'));
   assert.equal(r.items.filter((i) => i.kind === 'branch').length, 3);
+  // one --no-walk log for the commits of every branch line: bodies and docs, --name-status (a deleted doc is dropped by us, so a commit with no file left keeps its body)
+  assert.equal(walkless.length, 1);
+  assert.ok(walkless[0].args.includes('--name-status') && !walkless[0].args.some((a) => a.startsWith('--diff-filter')));
+  assert.equal(walkless[0].args.filter((a) => /^[0-9a-f]{40}$/.test(a)).length, r.items.filter((i) => i.kind === 'branch').reduce((n, i) => n + i.commits.length, 0));
+  // the shared-repository probe runs once per project; a project of its own gets no trunk exclusion on its logs
+  assert.equal(calls.filter((c) => c.args.includes('--show-toplevel')).length, 1);
+  assert.deepEqual(calls.find((c) => c.args.includes('--show-toplevel')).args, ['rev-parse', '--show-toplevel', '--git-dir', '--git-common-dir']);
+  assert.ok(!calls.some((c) => c.args.some((a) => String(a).startsWith('^'))), 'a repository that is not shared reads every branch as it always did');
+  assert.ok(branchLog && logs.some((c) => c.args.includes('refs/heads/feature/cart') && c.args.includes('--no-merges')), 'every branch of a project of its own is read');
 });
 
 // ---------------------------------------------------------------- the report of a fixed day over the fake projects
@@ -400,20 +559,23 @@ test('report --date 18/12/2026: whole DRAFT over runs and commits (local day, br
     'L1 (App) [CurtainOn] Done · branch main · 3 commit(s) · base branch',
     '   title: -',
     '   commits: base work after cut | tidy readme | early bird fix',
-    'L2 (App) [CurtainOn] Inprogress · run 20261218-0030-cart-rounding', // created 17T17:30Z = 00:30 local on the 18th
+    'L2 (App) [CurtainOn] In Progress · run 20261218-0030-cart-rounding', // created 17T17:30Z = 00:30 local on the 18th
     '   title: -',
     '   task: Fix cart total rounding bug',
     'L3 (App) [CurtainOn] Done · run 20261218-0900-release-flow · PR https://github.com/acme/curtain/pull/12',
     '   title: Release new version',
-    'L4 (App) [CurtainOn] Inprogress · run 20261218-1030-no-pr-yet', // done, has a worktree, no PR
+    '   task: Release the new version', // the task is there even though the run has a title
+    '   ship: Ship the release flow body', // the ship message on one line; no `plan:` line: these runs have no PLAN.md
+    'L4 (App) [CurtainOn] In Progress · run 20261218-1030-no-pr-yet', // done, has a worktree, no PR; its ship has no message
     '   title: -',
     '   task: Open the PR later',
-    'L5 (App) [CurtainOn] Inprogress · run 20261215-1000-long-task', // open since the 15th, a phase on the 18th
+    'L5 (App) [CurtainOn] In Progress · run 20261215-1000-long-task', // open since the 15th, a phase on the 18th
     '   title: -',
     '   task: Long running task',
-    'L6 (App) [CurtainOn] Inprogress · run 20261218-1130-dark-mode · PR https://github.com/acme/curtain/pull/13', // ended on the 19th: still open at the end of the 18th (the PR is shown as it is today)
+    'L6 (App) [CurtainOn] In Progress · run 20261218-1130-dark-mode · PR https://github.com/acme/curtain/pull/13', // ended on the 19th: still open at the end of the 18th (the PR is shown as it is today)
     '   title: Add dark mode',
-    'L7 (App) [CurtainOn] Inprogress · branch feature/cart · 2 commit(s) · not merged into main',
+    '   task: Add a dark mode',
+    'L7 (App) [CurtainOn] In Progress · branch feature/cart · 2 commit(s) · not merged into main',
     '   title: -',
     '   commits: fix cart rounding | add coupon field',
     'L8 (App) [CurtainOn] Done · run 20261218-1400-old-style', // pre-0.8 run: no worktree key
@@ -425,21 +587,21 @@ test('report --date 18/12/2026: whole DRAFT over runs and commits (local day, br
     'L10 (App) [CurtainOn] Done · run 20261218-1520-nothing-to-ship', // ship.state nothing
     '   title: -',
     '   task: Nothing to ship',
-    'L11 (Web) [shop] Inprogress · run 20261218-1600-shop-checkout',
+    'L11 (App) [shop] In Progress · run 20261218-1600-shop-checkout', // a web project is an App too: the label no longer follows the stack
     '   title: -',
     '   task: Add checkout page with coupons',
     ...DRAFT, 'Daily Report 18/12:',
     '- (App) [CurtainOn] <L1 title> (Due date 18/12, Done)',
-    '- (App) [CurtainOn] <L2 title> (Due date 18/12, Inprogress)',
-    '- (App) [CurtainOn] Release new version (Due date 18/12, Done)',
-    '- (App) [CurtainOn] <L4 title> (Due date 18/12, Inprogress)',
-    '- (App) [CurtainOn] <L5 title> (Due date 18/12, Inprogress)',
-    '- (App) [CurtainOn] Add dark mode (Due date 18/12, Inprogress)',
-    '- (App) [CurtainOn] <L7 title> (Due date 18/12, Inprogress)',
+    '- (App) [CurtainOn] <L2 title> (Due date 18/12, In Progress)',
+    '- (App) [CurtainOn] <L3 title> (Due date 18/12, Done)', // also the run that has a title: the lead rewrites every line
+    '- (App) [CurtainOn] <L4 title> (Due date 18/12, In Progress)',
+    '- (App) [CurtainOn] <L5 title> (Due date 18/12, In Progress)',
+    '- (App) [CurtainOn] <L6 title> (Due date 18/12, In Progress)',
+    '- (App) [CurtainOn] <L7 title> (Due date 18/12, In Progress)',
     '- (App) [CurtainOn] <L8 title> (Due date 18/12, Done)',
     '- (App) [CurtainOn] <L9 title> (Due date 18/12, Done)',
     '- (App) [CurtainOn] <L10 title> (Due date 18/12, Done)',
-    '- (Web) [shop] <L11 title> (Due date 18/12, Inprogress)',
+    '- (App) [shop] <L11 title> (Due date 18/12, In Progress)',
   ]);
 });
 test('report --date 19/12/2026: the same projects one local day later', () => {
@@ -448,7 +610,7 @@ test('report --date 19/12/2026: the same projects one local day later', () => {
   assert.deepEqual(lines, [
     skipLine(C, 'folder not found'),
     `NOTE ${B}: not a git repository: only /team:lead runs are listed`,
-    'L1 (App) [CurtainOn] Inprogress · run 20261219-0005-weekly-digest', // 17:05Z on the 18th = 00:05 local on the 19th
+    'L1 (App) [CurtainOn] In Progress · run 20261219-0005-weekly-digest', // 17:05Z on the 18th = 00:05 local on the 19th
     '   title: -',
     '   task: Prepare weekly digest',
     'L2 (App) [CurtainOn] Done · branch main · 1 commit(s) · base branch', // 00:10 local on the 19th = 17:10Z on the 18th
@@ -456,10 +618,11 @@ test('report --date 19/12/2026: the same projects one local day later', () => {
     '   commits: after midnight',
     'L3 (App) [CurtainOn] Done · run 20261218-1130-dark-mode · PR https://github.com/acme/curtain/pull/13', // ended on the 19th, PR open
     '   title: Add dark mode',
+    '   task: Add a dark mode',
     ...DRAFT, 'Daily Report 19/12:',
-    '- (App) [CurtainOn] <L1 title> (Due date 19/12, Inprogress)',
+    '- (App) [CurtainOn] <L1 title> (Due date 19/12, In Progress)',
     '- (App) [CurtainOn] <L2 title> (Due date 19/12, Done)',
-    '- (App) [CurtainOn] Add dark mode (Due date 19/12, Done)',
+    '- (App) [CurtainOn] <L3 title> (Due date 19/12, Done)',
   ]);
 });
 test('report --date 17/12/2026: 23:50 local on the 17th belongs to the 17th, a cancelled or idle run to none', () => {
@@ -477,27 +640,27 @@ test('report on a repo with a remote: base from origin/HEAD; a fast-forwarded br
   setRegistry(HOME, [D]);
   assert.deepEqual(parseReport(okIn(ENV, BASE, ['report', '--date', '18/12/2026']), '18/12/2026', '2026-12-18', 1, 0), [
     // merged on origin/main by a merge commit (the local main is behind): its commit came into the base through the merge
-    'L1 (Tool) [rem-app] Done · branch feature/z · 1 commit(s) · merged into main',
+    'L1 (App) [rem-app] Done · branch feature/z · 1 commit(s) · merged into main',
     '   title: -', '   commits: z work',
     // 'x work' was fast-forwarded into origin/main (RV-4): it sits on the base's first-parent line, so it is the base's own, not feature/x's;
     // 'remote only fix' is there too, and is also on the unmerged feature/wip
-    'L2 (Tool) [rem-app] Done · branch main · 2 commit(s) · base branch',
+    'L2 (App) [rem-app] Done · branch main · 2 commit(s) · base branch',
     '   title: -', '   commits: remote only fix | x work',
-    'L3 (Tool) [rem-app] Inprogress · branch feature/y · 1 commit(s) · not merged into main', // author ME@EXAMPLE.COM counts
+    'L3 (App) [rem-app] In Progress · branch feature/y · 1 commit(s) · not merged into main', // author ME@EXAMPLE.COM counts
     '   title: -', '   commits: y work',
-    'L4 (Tool) [rem-app] Inprogress · branch feature/wip · 1 commit(s) · not merged into main',
+    'L4 (App) [rem-app] In Progress · branch feature/wip · 1 commit(s) · not merged into main',
     '   title: -', '   commits: wip thing',
     ...DRAFT, 'Daily Report 18/12:',
-    '- (Tool) [rem-app] <L1 title> (Due date 18/12, Done)', '- (Tool) [rem-app] <L2 title> (Due date 18/12, Done)',
-    '- (Tool) [rem-app] <L3 title> (Due date 18/12, Inprogress)', '- (Tool) [rem-app] <L4 title> (Due date 18/12, Inprogress)',
+    '- (App) [rem-app] <L1 title> (Due date 18/12, Done)', '- (App) [rem-app] <L2 title> (Due date 18/12, Done)',
+    '- (App) [rem-app] <L3 title> (Due date 18/12, In Progress)', '- (App) [rem-app] <L4 title> (Due date 18/12, In Progress)',
   ]);
 });
 test('report: no git user.email → a NOTE, the commits are left out, the runs stay', () => {
   setRegistry(HOME, [F]);
   assert.deepEqual(parseReport(okIn(ENV, BASE, ['report', '--date', '18/12/2026']), '18/12/2026', '2026-12-18', 1, 0), [
     `NOTE ${F}: git user.email is not set: commits outside /team:lead runs are left out (git config user.email <your email>)`,
-    'L1 (Tool) [no-email-app] Inprogress · run 20261218-1200-no-email-run', '   title: -', '   task: Check email note',
-    ...DRAFT, 'Daily Report 18/12:', '- (Tool) [no-email-app] <L1 title> (Due date 18/12, Inprogress)',
+    'L1 (App) [no-email-app] In Progress · run 20261218-1200-no-email-run', '   title: -', '   task: Check email note',
+    ...DRAFT, 'Daily Report 18/12:', '- (App) [no-email-app] <L1 title> (Due date 18/12, In Progress)',
   ]);
 });
 test('report: a registered drive that is not mounted says so; no item → NO ITEMS; empty registry → NO PROJECTS', () => {
@@ -528,7 +691,7 @@ const patchStatus = (root, id, fn) => { const st = readStatus(root, id); fn(st);
 const onlyRun = (root) => fs.readdirSync(path.join(root, '.team', 'runs')).filter((r) => fs.existsSync(statusFile(root, r))).sort().pop();
 function newRepo(dir) { fs.mkdirSync(dir, { recursive: true }); g(dir, ['init', '-q', '-b', 'main']); g(dir, ['config', 'user.email', ME]); return dir; }
 
-test('RV-1: a cancelled run is left out only while it is closed; cancel → resume → report shows it Inprogress (real CLI flow)', () => {
+test('RV-1: a cancelled run is left out only while it is closed; cancel → resume → report shows it In Progress (real CLI flow)', () => {
   const m = machine('rv1');
   const P = path.join(mk('rv1p'), 'resumed-app'); fs.mkdirSync(P); fs.writeFileSync(path.join(P, 'package.json'), '{}');
   okIn(m.env, P, ['init']);
@@ -548,22 +711,22 @@ test('RV-1: a cancelled run is left out only while it is closed; cancel → resu
   const dm = t0.slice(0, 5);
   assert.deepEqual(o.trimEnd().split('\n').slice(1), [
     `NOTE ${P}: not a git repository: only /team:lead runs are listed`,
-    `L1 (Tool) [resumed-app] Inprogress · run ${id}`, '   title: Try new idea',
-    ...DRAFT, `Daily Report ${dm}:`, `- (Tool) [resumed-app] Try new idea (Due date ${dm}, Inprogress)`,
+    `L1 (App) [resumed-app] In Progress · run ${id}`, '   title: Try new idea', '   task: try the new idea',
+    ...DRAFT, `Daily Report ${dm}:`, `- (App) [resumed-app] <L1 title> (Due date ${dm}, In Progress)`,
   ]);
   // it ends again, this time done: Done
   okIn(m.env, P, ['end']);
   o = okIn(m.env, m.home, ['report', '--date', t0]);
-  assert.match(o, new RegExp(`L1 \\(Tool\\) \\[resumed-app\\] Done · run ${id}\\n {3}title: Try new idea`));
+  assert.match(o, new RegExp(`L1 \\(App\\) \\[resumed-app\\] Done · run ${id}\\n {3}title: Try new idea\\n {3}task: try the new idea`));
 });
-test('RV-1: hand-written states: cancelled with `ended` = gone on every day, cancelled without `ended` (resumed) = Inprogress', () => {
+test('RV-1: hand-written states: cancelled with `ended` = gone on every day, cancelled without `ended` (resumed) = In Progress', () => {
   const P = teamProject(path.join(BASE, 'rv1-unit'));
   const IN = '2026-12-18T05:00:00Z';
   writeRun(P, 'resumed', { created: '2026-12-10T03:00:00Z', result: 'cancelled', ended: null, phases: { build: { status: 'running', at: IN } } });
   writeRun(P, 'resumed-idle', { created: '2026-12-10T03:00:00Z', result: 'cancelled', ended: null }); // no activity that day: not listed, like any idle run
   writeRun(P, 'closed', { created: '2026-12-10T03:00:00Z', result: 'cancelled', ended: IN, phases: { build: { status: 'ok', at: IN } } });
   const r = collectReport([P], reportDay('18/12/2026'), { git: noGit });
-  assert.deepEqual(r.items.map((i) => [i.run, i.status]), [['resumed', 'Inprogress']]);
+  assert.deepEqual(r.items.map((i) => [i.run, i.status]), [['resumed', 'In Progress']]);
 });
 
 test('RV-2: a run whose only activity that day is the user\'s own commit on its branch still gets its line; nothing appears twice', () => {
@@ -582,12 +745,12 @@ test('RV-2: a run whose only activity that day is the user\'s own commit on its 
     worktree: { branch, base: 'main', base_sha: cut }, ship: { state: 'done', at: '2026-12-20T04:00:00Z', message: 'Add g feature' }, pr: { url: 'https://github.com/acme/g/pull/5', at: '2026-12-20T04:05:00Z' },
   });
   setRegistry(HOME, [G]);
-  const line = 'L1 (Tool) [g-app] Done · run 20261210-1000-g-run · PR https://github.com/acme/g/pull/5';
+  const line = ['L1 (App) [g-app] Done · run 20261210-1000-g-run · PR https://github.com/acme/g/pull/5', '   title: Polish the review', '   task: Task of g', '   ship: Add g feature'];
   assert.deepEqual(parseReport(okIn(ENV, BASE, ['report', '--date', '21/12/2026']), '21/12/2026', '2026-12-21', 1, 0), [
-    line, '   title: Polish the review', ...DRAFT, 'Daily Report 21/12:', '- (Tool) [g-app] Polish the review (Due date 21/12, Done)', // no other line: the commit is the run's, not a branch's
+    ...line, ...DRAFT, 'Daily Report 21/12:', '- (App) [g-app] <L1 title> (Due date 21/12, Done)', // no other line: the commit is the run's, not a branch's
   ]);
   assert.deepEqual(parseReport(okIn(ENV, BASE, ['report', '--date', '20/12/2026']), '20/12/2026', '2026-12-20', 1, 0), [
-    line, '   title: Polish the review', ...DRAFT, 'Daily Report 20/12:', '- (Tool) [g-app] Polish the review (Due date 20/12, Done)',
+    ...line, ...DRAFT, 'Daily Report 20/12:', '- (App) [g-app] <L1 title> (Due date 20/12, Done)',
   ]);
   // 22/12: the squash-merge commit `(#5)` belongs to the run but is no activity of it: no run line, and not a task of its own
   assert.match(okIn(ENV, BASE, ['report', '--date', '22/12/2026']), /NO ITEMS: no \/team:lead run and no commit of yours on 22\/12\/2026/);
@@ -616,9 +779,9 @@ test('RV-3: a run that ships "nothing" (its branch fast-forwarded onto the base)
   // move the run's own clock onto that day (the only part of this flow that carries "now")
   patchStatus(H, id, (x) => { x.created = '2026-12-18T02:00:00Z'; x.worktree.created = '2026-12-18T02:00:00Z'; x.ship.at = '2026-12-18T04:00:00Z'; x.ended = '2026-12-18T05:00:00Z'; });
   assert.deepEqual(parseReport(okIn(m.env, m.home, ['report', '--date', '18/12/2026']), '18/12/2026', '2026-12-18', 1, 0), [
-    `L1 (Tool) [h-app] Done · run ${id}`, '   title: Tidy docs',
-    'L2 (Tool) [h-app] Done · branch main · 1 commit(s) · base branch', '   title: -', '   commits: fix typo',
-    ...DRAFT, 'Daily Report 18/12:', '- (Tool) [h-app] Tidy docs (Due date 18/12, Done)', '- (Tool) [h-app] <L2 title> (Due date 18/12, Done)',
+    `L1 (App) [h-app] Done · run ${id}`, '   title: Tidy docs', '   task: tidy the docs',
+    'L2 (App) [h-app] Done · branch main · 1 commit(s) · base branch', '   title: -', '   commits: fix typo',
+    ...DRAFT, 'Daily Report 18/12:', '- (App) [h-app] <L1 title> (Due date 18/12, Done)', '- (App) [h-app] <L2 title> (Due date 18/12, Done)',
   ]);
 });
 
@@ -635,17 +798,17 @@ test('RV-4: a branch with no commit of its own (fresh, or behind the base) or fa
   okIn(ENV, I, ['init']);
   setRegistry(HOME, [I]);
   assert.deepEqual(parseReport(okIn(ENV, BASE, ['report', '--date', '18/12/2026']), '18/12/2026', '2026-12-18', 1, 0), [
-    'L1 (Tool) [fresh-app] Done · branch main · 4 commit(s) · base branch', '   title: -', '   commits: C on main | ff work | B on main | A on main',
-    ...DRAFT, 'Daily Report 18/12:', '- (Tool) [fresh-app] <L1 title> (Due date 18/12, Done)',
+    'L1 (App) [fresh-app] Done · branch main · 4 commit(s) · base branch', '   title: -', '   commits: C on main | ff work | B on main | A on main',
+    ...DRAFT, 'Daily Report 18/12:', '- (App) [fresh-app] <L1 title> (Due date 18/12, Done)',
   ]);
   // and a real merge commit (--no-ff) keeps the branch's line next to the base's own (fixture A: feature/done; here with the base moving on afterwards)
   g(I, ['checkout', '-q', '-b', 'feature/merged', 'feature/behind']); commit(I, '2026-12-18T15:00:00+07:00', 'merged work');
   g(I, ['checkout', '-q', 'main']); g(I, ['merge', '-q', '--no-ff', '-m', 'Merge feature/merged', 'feature/merged'], '2026-12-18T16:00:00+07:00');
   commit(I, '2026-12-18T17:00:00+07:00', 'D on main');
   assert.deepEqual(parseReport(okIn(ENV, BASE, ['report', '--date', '18/12/2026']), '18/12/2026', '2026-12-18', 1, 0), [
-    'L1 (Tool) [fresh-app] Done · branch main · 5 commit(s) · base branch', '   title: -', '   commits: D on main | C on main | ff work | B on main | A on main',
-    'L2 (Tool) [fresh-app] Done · branch feature/merged · 1 commit(s) · merged into main', '   title: -', '   commits: merged work',
-    ...DRAFT, 'Daily Report 18/12:', '- (Tool) [fresh-app] <L1 title> (Due date 18/12, Done)', '- (Tool) [fresh-app] <L2 title> (Due date 18/12, Done)',
+    'L1 (App) [fresh-app] Done · branch main · 5 commit(s) · base branch', '   title: -', '   commits: D on main | C on main | ff work | B on main | A on main',
+    'L2 (App) [fresh-app] Done · branch feature/merged · 1 commit(s) · merged into main', '   title: -', '   commits: merged work',
+    ...DRAFT, 'Daily Report 18/12:', '- (App) [fresh-app] <L1 title> (Due date 18/12, Done)', '- (App) [fresh-app] <L2 title> (Due date 18/12, Done)',
   ]);
 });
 
@@ -663,7 +826,8 @@ test('a run branch fast-forwarded into the base by hand: its ship commit (subjec
   });
   setRegistry(HOME, [J]);
   assert.deepEqual(parseReport(okIn(ENV, BASE, ['report', '--date', '18/12/2026']), '18/12/2026', '2026-12-18', 1, 0), [
-    'L1 (Tool) [ff-app] Done · run 20261218-0900-j-run', '   title: Add j feature', ...DRAFT, 'Daily Report 18/12:', '- (Tool) [ff-app] Add j feature (Due date 18/12, Done)',
+    'L1 (App) [ff-app] Done · run 20261218-0900-j-run', '   title: Add j feature', '   task: Add the j thing', '   ship: Add j thing',
+    ...DRAFT, 'Daily Report 18/12:', '- (App) [ff-app] <L1 title> (Due date 18/12, Done)',
   ]);
 });
 test('RV-4b / F4: after a --no-ff merge only the merged branch (or the base) holds the merged work: empty branches at the merge, a deleted branch, a child branch, a branch that went on', () => {
@@ -680,7 +844,7 @@ test('RV-4b / F4: after a --no-ff merge only the merged branch (or the base) hol
     const out = parseReport(okIn(ENV, BASE, ['report', '--date', '18/12/2026']), '18/12/2026', '2026-12-18', 1, 0);
     assert.deepEqual(out.slice(0, out.indexOf(DRAFT[0])), expected.map((l) => l.replace('<R>', path.basename(R))), label);
   };
-  const dm = (status, branch, n, how, ...commits) => [`L? (Tool) [<R>] ${status} · branch ${branch} · ${n} commit(s) · ${how}`, '   title: -', `   commits: ${commits.join(' | ')}`];
+  const dm = (status, branch, n, how, ...commits) => [`L? (App) [<R>] ${status} · branch ${branch} · ${n} commit(s) · ${how}`, '   title: -', `   commits: ${commits.join(' | ')}`];
   const numbered = (...blocks) => blocks.flatMap((b, i) => b.map((l, k) => (k === 0 ? l.replace('L?', `L${i + 1}`) : l)));
   const merged = dm('Done', 'feature/merged', 1, 'merged into main', 'merged work');
 
@@ -695,15 +859,373 @@ test('RV-4b / F4: after a --no-ff merge only the merged branch (or the base) hol
   check('base moved on', C, numbered(merged, dm('Done', 'main', 1, 'base branch', 'C on main')));
   // a child branch cut after the merge with a commit of its own, not merged: its line is its own, the merged work stays put
   const D2 = mergedRepo('rv4b-child'); g(D2, ['checkout', '-q', '-b', 'feature/a-child']); commit(D2, '2026-12-18T13:00:00+07:00', 'child work'); g(D2, ['checkout', '-q', 'main']);
-  check('child branch', D2, numbered(merged, dm('Inprogress', 'feature/a-child', 1, 'not merged into main', 'child work')));
+  check('child branch', D2, numbered(merged, dm('In Progress', 'feature/a-child', 1, 'not merged into main', 'child work')));
   // F4: the merged branch goes on after the merge (not merged again): 'x work' is in the base, so it is the base's and Done;
-  // only 'x more' is unmerged work of the branch. Without the `isMerged` test the branch would show Inprogress with both.
+  // only 'x more' is unmerged work of the branch. Without the `isMerged` test the branch would show In Progress with both.
   const X = newRepo(path.join(BASE, 'rv4b-went-on'));
   commit(X, '2026-12-10T10:00:00+07:00', 'initial');
   g(X, ['checkout', '-q', '-b', 'feature/x']); commit(X, '2026-12-18T10:00:00+07:00', 'x work');
   g(X, ['checkout', '-q', 'main']); g(X, ['merge', '-q', '--no-ff', '-m', 'Merge feature/x', 'feature/x'], '2026-12-18T11:00:00+07:00');
   g(X, ['checkout', '-q', 'feature/x']); commit(X, '2026-12-18T13:00:00+07:00', 'x more'); g(X, ['checkout', '-q', 'main']);
-  check('merged branch went on', X, numbered(dm('Done', 'main', 1, 'base branch', 'x work'), dm('Inprogress', 'feature/x', 1, 'not merged into main', 'x more')));
+  check('merged branch went on', X, numbered(dm('Done', 'main', 1, 'base branch', 'x work'), dm('In Progress', 'feature/x', 1, 'not merged into main', 'x more')));
+});
+
+// ---------------------------------------------------------------- DEC-G-044 / DEC-G-045: run fields, bodies and docs, app names, worktrees that share a repository
+/** A git runner like team.mjs's, recording every call when `calls` is given. */
+const gitRunner = (calls) => (args, cwd) => {
+  calls?.push({ args, cwd });
+  const r = spawnSync('git', args, { cwd, env: ENV, encoding: 'utf8' });
+  return { ok: r.status === 0, out: (r.stdout || '').trim(), err: (r.stderr || r.error?.message || '').trim() };
+};
+test('a run item carries plan (only when its PLAN.md exists) and ship (one line, at most 300 characters, none when blank)', () => {
+  const P = teamProject(path.join(BASE, 'run-fields'));
+  const IN = '2026-12-18T03:00:00Z';
+  writeRun(P, 'r-plan', { created: IN, ended: null, ship: { state: 'verify', at: IN, message: `Ship the thing\n\n${'long body '.repeat(60)}` } });
+  fs.writeFileSync(path.join(P, '.team', 'runs', 'r-plan', 'PLAN.md'), '# Plan\n');
+  writeRun(P, 'r-blank', { created: IN, ended: null, ship: { state: 'verify', at: IN, message: '  \n ' } });
+  writeRun(P, 'r-multi', { created: IN, ended: null, ship: { state: 'done', at: IN, message: 'first line\nsecond line' } });
+  writeRun(P, 'r-none', { created: IN, ended: null });
+  const by = Object.fromEntries(collectReport([P], reportDay('18/12/2026'), { git: noGit }).items.map((i) => [i.run, i]));
+  assert.equal(by['r-plan'].plan, path.join(P, '.team', 'runs', 'r-plan', 'PLAN.md'));
+  assert.ok(by['r-plan'].ship.startsWith('Ship the thing long body long body'), by['r-plan'].ship);
+  assert.equal(by['r-plan'].ship.length, 300);
+  assert.ok(by['r-plan'].ship.endsWith('…'));
+  assert.deepEqual([by['r-blank'].plan, by['r-blank'].ship], [null, null]);
+  assert.deepEqual([by['r-multi'].plan, by['r-multi'].ship], [null, 'first line second line']);
+  assert.deepEqual([by['r-none'].plan, by['r-none'].ship], [null, null]);
+  // rendered: plan: only with a PLAN.md, ship: only with a message, task: always
+  const out = renderReport({ projects: 1, items: [by['r-plan'], by['r-none']], skipped: [], notes: [] }, reportDay('18/12/2026'), { teamBin: '/b/t.mjs' }).split('\n');
+  assert.ok(out.includes(`   plan: ${by['r-plan'].plan}`) && out.includes(`   ship: ${by['r-plan'].ship}`));
+  assert.equal(out.filter((l) => l.startsWith('   plan:')).length, 1);
+  assert.equal(out.filter((l) => l.startsWith('   ship:')).length, 1);
+  assert.equal(out.filter((l) => l.startsWith('   task:')).length, 2);
+});
+
+test('bodies and docs: a body on one line without trailers (≤ 200), docs added or changed and not deleted, once each, newest first; a commit that only deletes keeps its body', () => {
+  const R = newRepo(path.join(BASE, 'bd-app'));
+  commitFiles(R, '2026-12-10T10:00:00+07:00', 'initial', { files: { 'docs/old.md': 'old\n', 'docs/old_name.md': 'name\n', 'README.md': 'r\n' } });
+  const full = (r = 'HEAD') => g(R, ['rev-parse', r]);
+  commitFiles(R, '2026-12-18T09:00:00+07:00', 'Fix filter', {
+    body: 'Cause: the filter missed emoji.\n\nFix: strip them first.\n\nCo-Authored-By: Bot <bot@example.com>\nSigned-off-by: Me <me@example.com>\nChange-Id: I123\nReviewed-by: Her <her@example.com>',
+    files: { 'docs/fix_task.md': '# fix\n', 'src/filter.js': 'x\n' },
+  });
+  const c1 = full();
+  commitFiles(R, '2026-12-18T10:00:00+07:00', 'Add notes', { files: { 'notes/Plan.MD': 'p\n', 'docs/guide.rst': 'g\n', 'README.markdown': 'm\n', 'assets/logo.png': 'png\n', 'src/readme.txt': 't\n' } });
+  const c2 = full();
+  commitFiles(R, '2026-12-18T11:00:00+07:00', 'Touch fix doc', { body: 'x'.repeat(300), files: { 'docs/fix_task.md': '# fix 2\n' } });
+  const c3 = full();
+  commitFiles(R, '2026-12-18T12:00:00+07:00', 'Remove old doc', { body: 'Dropped the old doc', rm: ['docs/old.md'] });
+  const c4 = full();
+  commitFiles(R, '2026-12-18T13:00:00+07:00', 'Rename a doc', { mv: [['docs/old_name.md', 'docs/new_name.md']] });
+  const c5 = full();
+  okIn(ENV, R, ['init']);
+  const day = reportDay('18/12/2026');
+  const r = collectReport([R], day, { git: gitRunner() });
+  assert.deepEqual(r.notes, []);
+  assert.equal(r.items.length, 1);
+  const it = r.items[0];
+  assert.deepEqual([it.kind, it.branch, it.status], ['branch', 'main', 'Done']);
+  assert.deepEqual(it.commits, ['Rename a doc', 'Remove old doc', 'Touch fix doc', 'Add notes', 'Fix filter']);
+  const h = (c) => shortHash(R, c);
+  assert.deepEqual(it.bodies, [
+    { h: h(c4), text: 'Dropped the old doc' }, // a commit that only deletes keeps its body (`--diff-filter=d` would have dropped the whole commit)
+    { h: h(c3), text: `${'x'.repeat(199)}…` }, // 200 characters at most, the last one is the ellipsis
+    { h: h(c1), text: 'Cause: the filter missed emoji. Fix: strip them first.' }, // lines joined, blank lines and the 4 trailers dropped
+  ]);
+  assert.deepEqual(it.docs, [
+    { h: h(c5), path: 'docs/new_name.md' }, // a rename: the new path
+    { h: h(c3), path: 'docs/fix_task.md' }, // touched by two commits: once, with the newest one (the first commit's copy is not repeated)
+    { h: h(c2), path: 'README.markdown' }, { h: h(c2), path: 'docs/guide.rst' }, { h: h(c2), path: 'notes/Plan.MD' }, // .md .markdown .rst, any case; not .png or .txt
+  ]); // docs/old.md (deleted) and src/filter.js are not here
+  assert.ok(!it.docs.some((d) => d.path === 'docs/old.md' || d.path === 'docs/old_name.md'));
+  assert.ok(it.bodies.every((b) => !/Co-Authored-By|Signed-off-by|Change-Id|Reviewed-by/i.test(b.text) && b.text.length <= 200 && !b.text.includes('\n')));
+  // rendered, with the repo line
+  const out = renderReport(r, day, { teamBin: '/b/t.mjs' }).split('\n');
+  const i = out.findIndex((l) => l.startsWith('L1 '));
+  assert.deepEqual(out.slice(i, i + 6), [
+    `L1 (App) [bd-app] Done · branch main · 5 commit(s) · base branch`, '   title: -',
+    '   commits: Rename a doc | Remove old doc | Touch fix doc | Add notes | Fix filter',
+    `   bodies: ${h(c4)} Dropped the old doc | ${h(c3)} ${'x'.repeat(199)}… | ${h(c1)} Cause: the filter missed emoji. Fix: strip them first.`,
+    `   docs: ${h(c5)}:docs/new_name.md | ${h(c3)}:docs/fix_task.md | ${h(c2)}:README.markdown | ${h(c2)}:docs/guide.rst | ${h(c2)}:notes/Plan.MD`,
+    `   repo: ${R}`,
+  ]);
+  // the one --no-walk log failing (bad object, old git): the line stays, only bodies and docs are empty, no note
+  const failing = (args, cwd) => (args.some((a) => String(a).startsWith('--no-walk')) ? { ok: false, out: '', err: 'fatal: bad object' } : gitRunner()(args, cwd));
+  const f = collectReport([R], day, { git: failing });
+  assert.deepEqual(f.notes, []);
+  assert.equal(f.items.length, 1);
+  assert.deepEqual([f.items[0].commits.length, f.items[0].bodies, f.items[0].docs], [5, [], []]);
+  const fo = renderReport(f, day, { teamBin: '/b/t.mjs' });
+  assert.ok(!/^ {3}(bodies|docs|repo):/m.test(fo), fo);
+});
+
+test('report: the label is (App) [<name from the app config>]; report.name and report.category in .team/config.json win', () => {
+  const T = mk('names');
+  const IN = '2026-12-18T05:00:00Z';
+  const k = teamProject(path.join(T, 'my-repo')); fs.mkdirSync(path.join(k, 'mobile-ci')); fs.writeFileSync(path.join(k, 'mobile-ci', 'mobile.config.sh'), 'APP_NAME="${APP_NAME:-MyApp}"\n');
+  const c = teamProject(path.join(T, 'c-repo'), { report: { category: 'Tool', name: 'Chosen' } }); fs.mkdirSync(path.join(c, 'mobile-ci')); fs.writeFileSync(path.join(c, 'mobile-ci', 'mobile.config.sh'), 'APP_NAME="Ignored"\n');
+  const p = teamProject(path.join(T, 'plain-folder')); fs.writeFileSync(path.join(p, 'package.json'), JSON.stringify({ dependencies: { react: '1' } }));
+  for (const [root, id] of [[k, 'r-k'], [c, 'r-c'], [p, 'r-p']]) writeRun(root, id, { task: `task of ${id}`, created: IN, ended: null, worktree: null });
+  setRegistry(HOME, [k, c, p]);
+  const lines = parseReport(okIn(ENV, BASE, ['report', '--date', '18/12/2026']), '18/12/2026', '2026-12-18', 3, 0);
+  assert.deepEqual(lines.filter((l) => /^L\d+ |^- /.test(l)), [
+    'L1 (Tool) [Chosen] In Progress · run r-c', 'L2 (App) [MyApp] In Progress · run r-k', 'L3 (App) [plain-folder] In Progress · run r-p',
+    '- (Tool) [Chosen] <L1 title> (Due date 18/12, In Progress)', '- (App) [MyApp] <L2 title> (Due date 18/12, In Progress)', '- (App) [plain-folder] <L3 title> (Due date 18/12, In Progress)',
+  ]);
+});
+
+// worktrees that share one repository: one repo, `git worktree add` per app (apps/a, apps/b), a bare remote for pushed vs not pushed
+const BODY_A = 'Cause: the filter missed emoji.\n\nFix: strip them first.\n\nCo-authored-by: Pair <pair@example.com>';
+/**
+ * R (the main checkout, on main, not registered unless a test says so), app-a on apps/a (APP_NAME "App A") and app-b on
+ * apps/b ("App B"), the app config committed on the 10th. On the 18th: apps/a has 'Fix a one' (a body with a trailer, adds
+ * docs/fix_task.md) and 'Fix a two'; main has 'Main work', merged --no-ff into both branches; app-a has one run whose branch
+ * is cut from apps/a and carries 'Run work'. `bWork`: apps/b has a commit of its own ('Fix b one').
+ */
+function sharedRepo(tag, { bWork = false } = {}) {
+  const top = mk(`shr-${tag}`);
+  const R = newRepo(path.join(top, 'appsrepo'));
+  commit(R, '2026-12-10T10:00:00+07:00', 'initial');
+  const app = (dir, branch, name) => {
+    const d = path.join(top, dir);
+    g(R, ['worktree', 'add', '-q', '-b', branch, d, 'main']);
+    commitFiles(d, '2026-12-10T11:00:00+07:00', `Add ${name} config`, { files: { 'mobile-ci/mobile.config.sh': `APP_NAME="\${APP_NAME:-${name}}"\n` } });
+    return d;
+  };
+  const a = app('app-a', 'apps/a', 'App A'); const b = app('app-b', 'apps/b', 'App B');
+  commitFiles(a, '2026-12-18T09:00:00+07:00', 'Fix a one', { body: BODY_A, files: { 'docs/fix_task.md': '# fix\n', 'src/a.js': 'a\n' } });
+  const full1 = g(a, ['rev-parse', 'HEAD']);
+  commit(a, '2026-12-18T10:00:00+07:00', 'Fix a two');
+  commit(R, '2026-12-18T11:00:00+07:00', 'Main work');
+  g(a, ['merge', '-q', '--no-ff', '-m', 'Merge main', 'main'], '2026-12-18T12:00:00+07:00');
+  g(b, ['merge', '-q', '--no-ff', '-m', 'Merge main', 'main'], '2026-12-18T13:00:00+07:00');
+  if (bWork) commit(b, '2026-12-18T15:00:00+07:00', 'Fix b one');
+  okIn(ENV, a, ['init']); okIn(ENV, b, ['init']);
+  const runId = '20261218-1000-a-run'; const runBranch = `team/${runId}`;
+  const cut = g(a, ['rev-parse', 'HEAD']);
+  const rw = path.join(a, '.team', 'worktrees', runId); // the run's own worktree, where `start` puts it
+  g(R, ['worktree', 'add', '-q', '-b', runBranch, rw, 'apps/a']);
+  commit(rw, '2026-12-18T14:00:00+07:00', 'Run work');
+  writeRun(a, runId, { task: 'Polish the A screens', title: 'Polish A screens', created: '2026-12-18T01:00:00Z', ended: null, worktree: { branch: runBranch, base: 'apps/a', base_sha: cut, path: rw } });
+  const bare = (name) => { const d = path.join(top, `${name}.git`); execFileSync('git', ['init', '-q', '--bare', '-b', 'main', d], { env: BASE_ENV }); return d; };
+  return { top, R, a, b, runId, runBranch, h1: () => shortHash(a, full1), bare };
+}
+/** The data lines (without the DRAFT) and the DRAFT lines of the report of the 18th over these project roots. */
+function report18(roots) {
+  setRegistry(HOME, roots);
+  const all = parseReport(okIn(ENV, BASE, ['report', '--date', '18/12/2026']), '18/12/2026', '2026-12-18', roots.length, 0);
+  const i = all.indexOf(DRAFT[0]);
+  return { data: all.slice(0, i), draft: all.slice(i + 2) };
+}
+/** The two lines of App A: its run, and the commits of apps/a (n of them, newest first) with the push state. */
+const appA = (f, { status, commits, push }) => [
+  `L1 (App) [App A] In Progress · run ${f.runId}`, '   title: Polish A screens', '   task: Polish the A screens',
+  `L2 (App) [App A] ${status} · branch apps/a · ${commits.length} commit(s) · base branch · ${push}`, '   title: -', `   commits: ${commits.join(' | ')}`,
+  `   bodies: ${f.h1()} Cause: the filter missed emoji. Fix: strip them first.`, `   docs: ${f.h1()}:docs/fix_task.md`, `   repo: ${f.a}`,
+];
+/** The targets and the excluded refs of the branch logs (`log --no-merges … <ref> [^ref…] -- .`) a runner saw in `cwd`. */
+function branchLogs(calls, cwd) {
+  return calls.filter((c) => c.cwd === cwd && c.args[0] === 'log' && c.args.includes('--no-merges') && !c.args.includes('--first-parent')).map((c) => {
+    const refs = c.args.slice(c.args.findIndex((x) => x.startsWith('--format=')) + 1, c.args.indexOf('--'));
+    return { target: refs[0], excluded: refs.slice(1) };
+  });
+}
+
+test('shared repository: apps/a shows once under [App A], nothing under [App B], main\'s commit nowhere; pushed → Done, a local-only commit → In Progress (DEC-G-045)', () => {
+  const f = sharedRepo('push');
+  const day = reportDay('18/12/2026');
+  const draftOf = (rows) => rows.map((r, i) => `- (App) [App A] <L${i + 1} title> (Due date 18/12, ${r})`);
+
+  // 1. no remote at all: nothing is pushed
+  let r = report18([f.a, f.b]);
+  assert.deepEqual(r.data, appA(f, { status: 'In Progress', commits: ['Fix a two', 'Fix a one'], push: 'not pushed to origin/apps/a' }));
+  assert.deepEqual(r.draft, draftOf(['In Progress', 'In Progress']));
+  assert.ok(!r.data.join('\n').match(/App B|Main work|Run work|appsrepo/), r.data.join('\n')); // B has no commit of its own; main's and the run's are not branch lines
+  assert.deepEqual(report18([f.a]).data, r.data, 'registering only app-a changes nothing');
+  assert.deepEqual(report18([f.b]).data, [], 'app-b alone: no commit of its own, no run');
+  let calls = []; collectReport([f.a, f.b], day, { git: gitRunner(calls) });
+  assert.deepEqual(branchLogs(calls, f.a).map((l) => l.target).sort(), ['refs/heads/apps/a', `refs/heads/${f.runBranch}`]); // its branch and its run's, never apps/b or main
+  assert.ok(branchLogs(calls, f.a).every((l) => l.excluded.join(' ') === '^refs/heads/main'), 'the trunk is left out of each branch log');
+  assert.deepEqual(branchLogs(calls, f.b).map((l) => l.target), ['refs/heads/apps/b']);
+
+  // 2. a remote, everything of apps/a pushed
+  const origin = f.bare('origin');
+  g(f.R, ['remote', 'add', 'origin', origin]); g(f.R, ['push', '-q', 'origin', 'main']); g(f.R, ['remote', 'set-head', 'origin', 'main']); g(f.R, ['push', '-q', 'origin', 'apps/a']);
+  r = report18([f.a, f.b]);
+  assert.deepEqual(r.data, appA(f, { status: 'Done', commits: ['Fix a two', 'Fix a one'], push: 'pushed to origin/apps/a' }));
+  assert.deepEqual(r.draft, draftOf(['In Progress', 'Done']));
+  calls = []; collectReport([f.a, f.b], day, { git: gitRunner(calls) });
+  assert.ok(branchLogs(calls, f.a).every((l) => l.excluded.join(' ') === '^refs/heads/main ^refs/remotes/origin/main'), 'local and remote trunk are both left out');
+
+  // 3. one more commit, local only: In Progress again, and the line counts all three
+  commit(f.a, '2026-12-18T15:00:00+07:00', 'Fix a three');
+  r = report18([f.a, f.b]);
+  assert.deepEqual(r.data, appA(f, { status: 'In Progress', commits: ['Fix a three', 'Fix a two', 'Fix a one'], push: 'not pushed to origin/apps/a' }));
+  assert.deepEqual(r.draft, draftOf(['In Progress', 'In Progress']));
+
+  // 4. pushed: Done
+  g(f.R, ['push', '-q', 'origin', 'apps/a']);
+  r = report18([f.a, f.b]);
+  assert.deepEqual(r.data, appA(f, { status: 'Done', commits: ['Fix a three', 'Fix a two', 'Fix a one'], push: 'pushed to origin/apps/a' }));
+
+  // 5. config git.remote names the remote the push rule looks at; git.base = the branch itself changes nothing
+  const cfgFile = path.join(f.a, '.team', 'config.json');
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'));
+  fs.writeFileSync(cfgFile, JSON.stringify({ ...cfg, git: { ...cfg.git, remote: 'mirror', base: 'apps/a' } }));
+  g(f.R, ['remote', 'add', 'mirror', f.bare('mirror')]);
+  r = report18([f.a, f.b]);
+  assert.deepEqual(r.data, appA(f, { status: 'In Progress', commits: ['Fix a three', 'Fix a two', 'Fix a one'], push: 'not pushed to mirror/apps/a' }), 'origin has it, the configured remote does not');
+  g(f.R, ['push', '-q', 'mirror', 'apps/a']);
+  r = report18([f.a, f.b]);
+  assert.deepEqual(r.data, appA(f, { status: 'Done', commits: ['Fix a three', 'Fix a two', 'Fix a one'], push: 'pushed to mirror/apps/a' }));
+});
+
+test('shared repository: each app\'s commits under its own label only; main\'s checkout, if registered, owns main\'s commit; a branch no worktree stands on is not read', () => {
+  const f = sharedRepo('own', { bWork: true });
+  g(f.R, ['checkout', '-q', '-b', 'apps/c']); commit(f.R, '2026-12-18T16:00:00+07:00', 'C work'); g(f.R, ['checkout', '-q', 'main']); // an app branch with no worktree registered
+  const aLines = appA(f, { status: 'In Progress', commits: ['Fix a two', 'Fix a one'], push: 'not pushed to origin/apps/a' });
+  const bLines = ['L3 (App) [App B] In Progress · branch apps/b · 1 commit(s) · base branch · not pushed to origin/apps/b', '   title: -', '   commits: Fix b one'];
+  let r = report18([f.a, f.b]);
+  assert.deepEqual(r.data, [...aLines, ...bLines]);
+  assert.deepEqual(r.draft, ['- (App) [App A] <L1 title> (Due date 18/12, In Progress)', '- (App) [App A] <L2 title> (Due date 18/12, In Progress)', '- (App) [App B] <L3 title> (Due date 18/12, In Progress)']);
+  assert.ok(!r.data.join('\n').includes('C work') && !r.data.join('\n').includes('Main work'));
+  // the main checkout registered too: its own commit once, under its own label; the apps' lines are as before
+  okIn(ENV, f.R, ['init']);
+  r = report18([f.R, f.a, f.b]);
+  assert.deepEqual(r.data, [...aLines, ...bLines, 'L4 (App) [appsrepo] Done · branch main · 1 commit(s) · base branch', '   title: -', '   commits: Main work']);
+  assert.equal(r.data.filter((l) => l.includes('Main work')).length, 1);
+  assert.ok(!r.data.join('\n').includes('C work'), 'apps/c is checked out nowhere: not read');
+  assert.deepEqual(r.draft.map((l) => l.replace(/<L\d+ title>/, '<t>')), [
+    '- (App) [App A] <t> (Due date 18/12, In Progress)', '- (App) [App A] <t> (Due date 18/12, In Progress)', '- (App) [App B] <t> (Due date 18/12, In Progress)', '- (App) [appsrepo] <t> (Due date 18/12, Done)',
+  ]);
+});
+
+test('shared repository: a worktree on a detached HEAD gets a NOTE and no branch line, its branch is not shown under another app; the other app is unaffected', () => {
+  const f = sharedRepo('det', { bWork: true });
+  g(f.b, ['checkout', '-q', '--detach']);
+  const r = report18([f.a, f.b]);
+  assert.deepEqual(r.data, [
+    `NOTE ${f.b}: detached HEAD in a worktree that shares its repository: commits outside /team:lead runs are left out`,
+    ...appA(f, { status: 'In Progress', commits: ['Fix a two', 'Fix a one'], push: 'not pushed to origin/apps/a' }),
+  ]);
+  assert.ok(!r.data.join('\n').includes('Fix b one'));
+  assert.deepEqual(r.draft, ['- (App) [App A] <L1 title> (Due date 18/12, In Progress)', '- (App) [App A] <L2 title> (Due date 18/12, In Progress)']);
+});
+
+test('a repository with no other worktree keeps the old rules: every branch is read, merged = Done, and no push state is shown', () => {
+  // fixture D (a remote, branches merged and unmerged) and A are the same shape; here the report data itself
+  const r = collectReport([D], reportDay('18/12/2026'), { git: gitRunner() });
+  assert.deepEqual(r.items.map((i) => [i.branch, i.status]).sort(), [['feature/wip', 'In Progress'], ['feature/y', 'In Progress'], ['feature/z', 'Done'], ['main', 'Done']]);
+  assert.ok(r.items.every((i) => i.upstream === undefined && i.pushed === undefined), 'only a worktree that shares its repository gets the push rule');
+  assert.ok(r.items.every((i) => Array.isArray(i.bodies) && Array.isArray(i.docs)));
+});
+
+test('docs whose names git C-quotes (non-ASCII, space, quote, backslash, tab) are listed as on disk; a deleted one is not, a rename gives the new name, and `git show "<rev>:<path>"` opens each one', () => {
+  const R = newRepo(path.join(BASE, 'quoted-app'));
+  commitFiles(R, '2026-12-10T10:00:00+07:00', 'initial', { files: { 'docs/xóa.md': 'x\n', 'docs/cũ.md': 'old name\n', 'README.md': 'r\n' } });
+  const at = (hh) => `2026-12-18T${hh}:00:00+07:00`;
+  const head = () => g(R, ['rev-parse', 'HEAD']);
+  commitFiles(R, at('09'), 'Add Vietnamese docs', { files: { 'docs/sửa lỗi.md': '# one\n', 'docs/My notes.md': 'notes\n' } }); const c1 = head();
+  commitFiles(R, at('10'), 'Add Korean doc', { files: { 'docs/한국어.md': 'k\n', 'src/bản.js': 'js\n' } }); const c2 = head();
+  commitFiles(R, at('11'), 'Add odd names', { files: { 'docs/a\\b.md': 'bs\n', 'docs/say "hi".md': 'q\n', 'docs/tab\there.md': 't\n' } }); const c3 = head();
+  commitFiles(R, at('12'), 'Delete a doc', { rm: ['docs/xóa.md'] });
+  commitFiles(R, at('13'), 'Rename a doc', { mv: [['docs/cũ.md', 'docs/mới.md']] }); const c5 = head();
+  commitFiles(R, at('14'), 'Edit the Vietnamese doc again', { files: { 'docs/sửa lỗi.md': '# two\n' } }); const c6 = head();
+  commitFiles(R, at('15'), 'Add an upper-case doc', { files: { 'docs/Tài liệu.MD': 'u\n' } }); const c7 = head();
+  commitFiles(R, at('16'), 'Add a non-doc', { files: { 'docs/ghi chú.txt': 'n\n' } });
+  okIn(ENV, R, ['init']);
+  // premise: git really quotes these names in the --name-status output the report reads (core.quotePath)
+  assert.match(g(R, ['log', '-1', '--name-status', '--format=', c6]), /^M\t"docs\/s(\\[0-7]{3})+/m);
+  assert.match(g(R, ['log', '-1', '--name-status', '--format=', c3]), /^A\t"docs\/say \\"hi\\"\.md"$/m);
+
+  const day = reportDay('18/12/2026');
+  const r = collectReport([R], day, { git: gitRunner() });
+  assert.deepEqual(r.notes, []);
+  assert.equal(r.items.length, 1);
+  const it = r.items[0];
+  assert.equal(it.commits.length, 8); // the 8 commits of the 18th (the initial one is the 10th)
+  const h = (c) => shortHash(R, c);
+  const want = [
+    { h: h(c7), path: 'docs/Tài liệu.MD' }, // upper-case extension, non-ASCII name
+    { h: h(c6), path: 'docs/sửa lỗi.md' }, // Vietnamese + a space; touched twice: once, with the newest commit
+    { h: h(c5), path: 'docs/mới.md' }, // a rename of a non-ASCII name: the new one
+    { h: h(c3), path: 'docs/a\\b.md' }, { h: h(c3), path: 'docs/say "hi".md' }, { h: h(c3), path: 'docs/tab\there.md' }, // backslash, quote, tab
+    { h: h(c2), path: 'docs/한국어.md' }, // Korean
+    { h: h(c1), path: 'docs/My notes.md' }, // a space only: git does not quote it
+  ];
+  assert.deepEqual(it.docs, want);
+  // gone: the deleted doc, the old name of the renamed one, the .txt and the .js with non-ASCII names
+  for (const p of ['docs/xóa.md', 'docs/cũ.md', 'docs/ghi chú.txt', 'src/bản.js']) assert.ok(!it.docs.some((d) => d.path === p), p);
+  // as on disk: every name is exactly an entry of the folder (APFS looks names up without regard to Unicode form, so existsSync would not prove it)
+  const onDisk = fs.readdirSync(path.join(R, 'docs'));
+  for (const d of it.docs) assert.ok(onDisk.includes(path.basename(d.path)), `not on disk as written: ${JSON.stringify(d.path)}`);
+  // the lead opens each doc with `git -C "<repo>" show "<rev>:<path>"` (SKILL.md §9)
+  for (const d of it.docs) {
+    const o = spawnSync('git', ['-C', R, 'show', `${d.h}:${d.path}`], { env: ENV, encoding: 'utf8' });
+    assert.equal(o.status, 0, `git show ${d.h}:${d.path}\n${o.stderr}`);
+    assert.ok(o.stdout.trim().length > 0, d.path);
+  }
+  const out = renderReport(r, day, { teamBin: '/b/t.mjs' }).split('\n');
+  assert.ok(out.includes(`   docs: ${want.map((d) => `${d.h}:${d.path}`).join(' | ')}`), 'the docs: line carries the decoded names');
+  assert.ok(out.includes(`   repo: ${R}`));
+});
+
+test('README cases of the push rule: a worktree on the trunk keeps the base rule; git.base = another branch → In Progress until merged into it; git.base = the trunk → merged commits leave the app line', () => {
+  const setBase = (root, base) => {
+    const file = path.join(root, '.team', 'config.json'); const c = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.writeFileSync(file, JSON.stringify({ ...c, git: { ...c.git, base } }));
+  };
+  const aWhere = (f, status, where) => [
+    `L1 (App) [App A] In Progress · run ${f.runId}`, '   title: Polish A screens', '   task: Polish the A screens',
+    `L2 (App) [App A] ${status} · branch apps/a · 2 commit(s) · ${where}`, '   title: -', '   commits: Fix a two | Fix a one',
+    `   bodies: ${f.h1()} Cause: the filter missed emoji. Fix: strip them first.`, `   docs: ${f.h1()}:docs/fix_task.md`, `   repo: ${f.a}`,
+  ];
+  const runOnly = (f) => aWhere(f, '', '').slice(0, 3);
+
+  // (a) the worktree stands on the trunk: the base rule (Done), also with a commit that was never pushed, and no push suffix
+  const t = sharedRepo('trunk');
+  const origin = t.bare('origin');
+  g(t.R, ['remote', 'add', 'origin', origin]); g(t.R, ['push', '-q', 'origin', 'main']); g(t.R, ['remote', 'set-head', 'origin', 'main']); g(t.R, ['push', '-q', 'origin', 'apps/a']);
+  commit(t.R, '2026-12-18T15:00:00+07:00', 'Main two'); // on main, local only
+  okIn(ENV, t.R, ['init']);
+  let r = report18([t.R, t.a]);
+  assert.deepEqual(r.data, [
+    ...appA(t, { status: 'Done', commits: ['Fix a two', 'Fix a one'], push: 'pushed to origin/apps/a' }),
+    'L3 (App) [appsrepo] Done · branch main · 2 commit(s) · base branch', '   title: -', '   commits: Main two | Main work',
+  ]);
+
+  // (b) git.base = a branch that is not the trunk: the push rule is off; In Progress until apps/a is merged into it, then Done
+  const d = sharedRepo('base-dev');
+  g(d.R, ['branch', 'dev', 'main']);
+  setBase(d.a, 'dev');
+  assert.deepEqual(report18([d.a]).data, aWhere(d, 'In Progress', 'not merged into dev'));
+  g(d.R, ['checkout', '-q', 'dev']); g(d.R, ['merge', '-q', '--no-ff', '-m', 'Merge apps/a', 'apps/a'], '2026-12-18T17:00:00+07:00'); g(d.R, ['checkout', '-q', 'main']);
+  assert.deepEqual(report18([d.a]).data, aWhere(d, 'Done', 'merged into dev'));
+
+  // (c) git.base = the trunk: In Progress until merged; once merged the commits leave the app's line (they show only on the trunk's checkout, if registered)
+  const m = sharedRepo('base-main');
+  setBase(m.a, 'main');
+  assert.deepEqual(report18([m.a]).data, aWhere(m, 'In Progress', 'not merged into main'));
+  g(m.R, ['merge', '-q', '--no-ff', '-m', 'Merge apps/a', 'apps/a'], '2026-12-18T17:00:00+07:00'); // R stands on main
+  r = report18([m.a]);
+  assert.deepEqual(r.data, runOnly(m), 'merged into the trunk: no branch line is left for the app');
+  assert.deepEqual(r.draft, ['- (App) [App A] <L1 title> (Due date 18/12, In Progress)']);
+  okIn(ENV, m.R, ['init']);
+  r = report18([m.R, m.a]);
+  assert.deepEqual(r.data, [
+    ...runOnly(m),
+    // the trunk now holds apps/a's app config (merged with the rest), so its checkout is labelled [App A] too: the name is read from the folder's own files
+    'L2 (App) [App A] Done · branch main · 3 commit(s) · base branch', '   title: -', '   commits: Main work | Fix a two | Fix a one',
+    `   bodies: ${m.h1()} Cause: the filter missed emoji. Fix: strip them first.`, `   docs: ${m.h1()}:docs/fix_task.md`, `   repo: ${m.R}`,
+  ]);
+
+  // (d) the trunk's checkout alone is not "shared" (no other registered project uses the repository): it reads every branch, as before
+  const s = sharedRepo('solo');
+  okIn(ENV, s.R, ['init']);
+  const solo = report18([s.R]).data;
+  assert.ok(solo.includes('L1 (App) [appsrepo] In Progress · branch apps/a · 2 commit(s) · not merged into main'), solo.join('\n'));
+  assert.ok(solo.some((l) => /^L\d+ \(App\) \[appsrepo\] Done · branch main · 1 commit\(s\) · base branch$/.test(l)), solo.join('\n'));
+  assert.ok(!solo.some((l) => /pushed to/.test(l)), 'no push rule outside a shared repository');
 });
 
 // ---------------------------------------------------------------- projects registry (init / start / scan / remove)
@@ -865,12 +1387,12 @@ test('report in a project of its own: the run shows with its title, Done after `
   if (day(o) !== t0) return; // crossed local midnight while running: nothing sensible to compare
   assert.deepEqual(body(o).slice(1), [
     `NOTE ${P}: not a git repository: only /team:lead runs are listed`,
-    `L1 (Web) [ledger-tool] Inprogress · run ${id}`, '   title: Export ledger as CSV',
-    ...DRAFT, `Daily Report ${dm}:`, `- (Web) [ledger-tool] Export ledger as CSV (Due date ${dm}, Inprogress)`,
+    `L1 (App) [ledger-tool] In Progress · run ${id}`, '   title: Export ledger as CSV', '   task: export the ledger as csv',
+    ...DRAFT, `Daily Report ${dm}:`, `- (App) [ledger-tool] <L1 title> (Due date ${dm}, In Progress)`,
   ]);
   okIn(m.env, P, ['end']);
   o = okIn(m.env, m.home, ['report', '--date', t0]);
-  assert.match(o, new RegExp(`L1 \\(Web\\) \\[ledger-tool\\] Done · run ${id}\\n {3}title: Export ledger as CSV`));
+  assert.match(o, new RegExp(`L1 \\(App\\) \\[ledger-tool\\] Done · run ${id}\\n {3}title: Export ledger as CSV\\n {3}task: export the ledger as csv`));
   okIn(m.env, P, ['start', 'a dropped idea', '--title', 'Drop this idea', '--no-worktree']);
   okIn(m.env, P, ['end', '--status', 'cancelled']);
   o = okIn(m.env, m.home, ['report', '--date', t0]);
@@ -973,6 +1495,23 @@ test('host pointer files mention the daily report', () => {
   // description lines stay valid frontmatter: no ": " or " #" inside the one-line values
   for (const fm of [frontmatter(skill), frontmatter(codexPrompt({ teamBin: bin }))]) assert.ok(Object.keys(fm).length >= 1);
   assert.match(frontmatter(skill).description, /^AI team manager\./);
+});
+test('SKILL.md §9 names every field `report` prints, and "Inprogress" is nowhere in the code, the playbook or the README (DEC-G-044)', () => {
+  const md = SKILL_TEXT();
+  const sec = md.slice(md.indexOf('## 9. Daily report'));
+  const items = [
+    { kind: 'run', category: 'App', name: 'A', root: '/r', status: 'In Progress', title: 't', start: 1, run: 'r1', task: 'x', pr: null, plan: '/r/PLAN.md', ship: 's' },
+    { kind: 'branch', category: 'App', name: 'A', root: '/r', status: 'Done', title: null, start: 2, branch: 'apps/a', base: 'apps/a', merged: true, pushed: true, upstream: 'origin/apps/a', commits: ['c'], bodies: [{ h: 'abc1234', text: 'b' }], docs: [{ h: 'abc1234', path: 'd.md' }] },
+  ];
+  const out = renderReport({ projects: 1, items, skipped: [], notes: [] }, reportDay('18/12/2026'), { teamBin: '/b/t.mjs' }).split('\n');
+  const fields = [...new Set(out.map((l) => /^ {3}([a-z]+): /.exec(l)?.[1]).filter(Boolean))].sort();
+  assert.deepEqual(fields, ['bodies', 'commits', 'docs', 'plan', 'repo', 'ship', 'task', 'title']);
+  for (const f of fields) assert.ok(sec.includes(`\`${f}:\``), `SKILL.md §9 never names \`${f}:\``);
+  assert.ok(sec.includes('`<Ln title>`') && sec.includes('Due date'), 'SKILL.md §9 lost the placeholder or the Due date');
+  assert.ok(sec.includes('In Progress'), 'SKILL.md §9 shows no In Progress line');
+  const readme = fs.readFileSync(README, 'utf8');
+  assert.match(readme, /\(App\) \[[^\]]+\] .*\(Due date \d\d\/\d\d, In Progress\)/);
+  for (const [name, text] of [['report.mjs', fs.readFileSync(REPORT_SRC, 'utf8')], ['SKILL.md', md], ['README.md', readme]]) assert.doesNotMatch(text, /Inprogress/, `${name} still spells Inprogress`);
 });
 test('package.json runs this file with `npm test`', () => {
   const scripts = JSON.parse(fs.readFileSync(PKG, 'utf8')).scripts;

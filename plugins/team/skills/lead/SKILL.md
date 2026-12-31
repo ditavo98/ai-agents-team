@@ -311,10 +311,11 @@ machine (runs and the user's own commits), not just this run: no `start`, no wor
    added or changed) and `repo:` (the repo to read them from).
 2. `NO PROJECTS` → ask the user (table) which folders hold their repos (recommended: the home folder,
    plus each drive under `/Volumes`), run `node "$TEAM" projects scan <dir…>`, then `report` again.
-3. Fill the DRAFT: replace every `<Ln title>` with ONE English line (about 15–35 words) saying what was
-   done, why (the cause) and the main fixes: `<Verb> <what> <after/because cause>: <fix>, <fix>, <fix>`
-   (DEC-G-044). Example of a finished line:
-   `- (App) [MyApp] Fix photo upload crash on Android 14 after users reported failed posts: request the new media permission, retry failed uploads, add an error message (Due date 18/12, In Progress)`
+3. Fill the DRAFT: replace every `<Ln title>` with ONE short English line (about 8–15 words): what was
+   done and the cause in a few words, then at most 2–3 key fixes, only when they fit:
+   `<Verb> <what> <cause>: <fix>, <fix>` (DEC-G-046, DEC-G-044). No long lists, no chains of parentheses
+   or figures; trim every line over ~15 words. Example of a finished line:
+   `- (App) [MyApp] Fix photo upload crash on Android 14: new media permission, upload retry (Due date 18/12, In Progress)`
    - Sources. A run line: `title:` (the run's short name), `task:`, `plan:` (read its
      `## Tóm tắt cho bạn` section) and `ship:`. A branch line: `commits:`, `bodies:`, and each file in
      `docs:`: `git -C "<repo>" show "<rev>:<path>" | head -60`. Read-only git only: never checkout,

@@ -159,8 +159,8 @@ Luồng chạy:
 ngày của **mọi project có `.team/` trên máy**, không chỉ repo đang mở, rồi trả một khối để copy (DEC-G-041):
 ```
 Daily Report 21/12:
-- (App) [MyApp] Release version 2.3 after store review asked for account deletion: add in-app account deletion, update privacy policy, bump build to 2.3.0 (Due date 21/12, Done)
-- (App) [Shop] Fix wrong cart total because discounts were applied twice: apply each discount once, round per line, add tests for mixed carts (Due date 21/12, In Progress)
+- (App) [MyApp] Release 2.3 for store review: add in-app account deletion, update privacy policy (Due date 21/12, Done)
+- (App) [Shop] Fix cart total counting discounts twice: apply each discount once, round per line (Due date 21/12, In Progress)
 ```
 - **Mỗi task một dòng**: một run `/team:lead`, hoặc một nhánh gom các commit trong ngày của bạn không thuộc run nào.
   Run mở từ hôm trước chỉ lên report khi trong ngày có làm tiếp (phase, worker, ship, commit trên nhánh của run…).
@@ -179,8 +179,9 @@ Daily Report 21/12:
   dòng của run đó và đưa run lên report ngày có commit; commit ship/merge PR của run thì chỉ bị loại khỏi nhóm commit. Commit làm thẳng trên base
   (đường first-parent của base) vào dòng của base. Commit vào base qua một merge thuộc nhánh đã merge chứa nó; không có
   nhánh như thế thì cũng vào dòng của base.
-- **Title** (DEC-G-044): lúc report, manager viết cho mỗi dòng một câu tiếng Anh (khoảng 15–35 từ) nói đã làm gì, vì
-  sao (nguyên nhân) và các xử lý chính. Nguồn: với run là `task:`, `plan:` (mục "Tóm tắt cho bạn" của PLAN.md), `ship:`;
+- **Title** (DEC-G-046, DEC-G-044): lúc report, manager viết cho mỗi dòng một câu tiếng Anh ngắn (khoảng 8–15 từ): đã
+  làm gì và nguyên nhân trong vài từ, thêm tối đa 2–3 xử lý chính khi vừa; không liệt kê dài, không chuỗi ngoặc hay số
+  liệu. Nguồn: với run là `task:`, `plan:` (mục "Tóm tắt cho bạn" của PLAN.md), `ship:`;
   với nhánh commit là subject, body của commit và các file tài liệu (`.md`…) mà commit trong ngày thêm hoặc sửa (đọc
   bằng `git show`, chỉ đọc). Nguồn không nói nguyên nhân thì bỏ phần đó, không đoán; title không chứa tên project, ngày,
   trạng thái, ID, đường dẫn, key hay secret. `start --title "Add logout button"` (2–8 từ, đổi bằng `set title "…"`) chỉ

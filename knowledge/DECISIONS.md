@@ -350,3 +350,10 @@ Source shorthand: `mem:<X>/<file>` = `~/.claude/projects/-Volumes-ExtremeSSD-<X>
 **Source:** "oke chỉ làm graphify cho source js thôi" (2026-12-16)
 **Roles:** manager
 **Status:** active
+
+### DEC-G-041 · 2026-12-31 · report · scope: global
+**Decision:** Daily Report titles are short: one English line of about 8-15 words, saying what was done and the cause in a few words; name at most 2-3 key fixes, only when they fit. No long lists, no chains of parentheses or figures. Replaces the 15-35 word rule of playbook §9; the line shape stays "(App) [<app name>] <title> (Due date dd/MM, Done|In Progress)".
+**Why:** User found the 0.10.1 report lines too long
+**How to apply:** playbook §9 title rule + example; lead trims every line
+**Source:** "hiện tại cái thông tin report mỗi task đang dài quá. hãy viết ngắn gọn đủ ý hơn đi" (31/12/2026)
+**Status:** active
